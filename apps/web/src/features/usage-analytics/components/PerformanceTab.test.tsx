@@ -71,19 +71,28 @@ const createTelemetryResponse = (
     total_calls: 100,
     failed_calls: 8,
     success_rate: 92.5,
-    latency: { samples: 100, sampled: true, avg: 610, p50: 420, p95: 1350 },
-    ttft: { samples: 85, sampled: false, avg: 180, p50: 145, p95: 380 },
-    tps: { samples: 80, sampled: false, avg: 48.2, p50: 46.4, p95: 72.1 },
+    latency: { samples: 100, sampled: true, min: 210, avg: 610, max: 1850, p50: 420, p95: 1350 },
+    ttft: { samples: 85, sampled: false, min: 70, avg: 180, max: 520, p50: 145, p95: 380 },
+    tps: { samples: 80, sampled: false, min: 24.0, avg: 48.2, max: 85.5, p50: 46.4, p95: 72.1 },
   },
   buckets: [
     {
       bucket_ms: BASE_MS,
       calls: 60,
       failed_calls: 5,
+      latency_min_ms: 210,
+      latency_avg_ms: 580,
+      latency_max_ms: 1600,
       latency_p50_ms: 400,
       latency_p95_ms: 1200,
+      ttft_min_ms: 70,
+      ttft_avg_ms: 175,
+      ttft_max_ms: 490,
       ttft_p50_ms: 140,
       ttft_p95_ms: 340,
+      tps_min: 24.0,
+      tps_avg: 48.0,
+      tps_max: 84.0,
       tps_p50: 45.0,
       tps_p95: 70.0,
       rate_limit_429: 2,
@@ -97,10 +106,19 @@ const createTelemetryResponse = (
       bucket_ms: BASE_MS + HOUR_MS,
       calls: 40,
       failed_calls: 3,
+      latency_min_ms: null,
+      latency_avg_ms: null,
+      latency_max_ms: null,
       latency_p50_ms: null,
       latency_p95_ms: null,
+      ttft_min_ms: null,
+      ttft_avg_ms: null,
+      ttft_max_ms: null,
       ttft_p50_ms: null,
       ttft_p95_ms: null,
+      tps_min: null,
+      tps_avg: null,
+      tps_max: null,
       tps_p50: null,
       tps_p95: null,
       rate_limit_429: 0,
@@ -117,9 +135,9 @@ const createTelemetryResponse = (
       calls: 70,
       failed_calls: 4,
       success_rate: 94.3,
-      latency: { samples: 70, sampled: false, avg: 380, p50: 360, p95: 900 },
-      ttft: { samples: 65, sampled: false, avg: 140, p50: 130, p95: 290 },
-      tps: { samples: 0, sampled: false, avg: null, p50: null, p95: null },
+      latency: { samples: 70, sampled: false, min: 190, avg: 380, max: 1120, p50: 360, p95: 900 },
+      ttft: { samples: 65, sampled: false, min: 65, avg: 140, max: 350, p50: 130, p95: 290 },
+      tps: { samples: 0, sampled: false, min: null, avg: null, max: null, p50: null, p95: null },
     },
   ],
   model_provider_matrix: [
@@ -129,9 +147,9 @@ const createTelemetryResponse = (
       calls: 70,
       failed_calls: 4,
       success_rate: 94.3,
-      latency: { samples: 70, sampled: false, avg: 380, p50: 360, p95: 900 },
-      ttft: { samples: 65, sampled: false, avg: 140, p50: 130, p95: 290 },
-      tps: { samples: 60, sampled: false, avg: 50, p50: 48.0, p95: 75.0 },
+      latency: { samples: 70, sampled: false, min: 190, avg: 380, max: 1120, p50: 360, p95: 900 },
+      ttft: { samples: 65, sampled: false, min: 65, avg: 140, max: 350, p50: 130, p95: 290 },
+      tps: { samples: 60, sampled: false, min: 28.0, avg: 50.0, max: 82.0, p50: 48.0, p95: 75.0 },
     },
     {
       key: 'claude-3-7',
@@ -139,9 +157,9 @@ const createTelemetryResponse = (
       calls: 30,
       failed_calls: 4,
       success_rate: 86.7,
-      latency: { samples: 0, sampled: false, avg: null, p50: null, p95: null },
-      ttft: { samples: 0, sampled: false, avg: null, p50: null, p95: null },
-      tps: { samples: 0, sampled: false, avg: null, p50: null, p95: null },
+      latency: { samples: 0, sampled: false, min: null, avg: null, max: null, p50: null, p95: null },
+      ttft: { samples: 0, sampled: false, min: null, avg: null, max: null, p50: null, p95: null },
+      tps: { samples: 0, sampled: false, min: null, avg: null, max: null, p50: null, p95: null },
     },
   ],
   scatter: [
@@ -446,46 +464,75 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     mockNavigate.mockClear();
   });
 
-  it('renders retention/sampling banner without duplicate missing-model notice, KPI cards with em-dash on zero samples, and exact success_rate %', () => {
+  it('renders retention/sampling banner without duplicate missing-model notice, avg+min/max KPI cards, and removes floating dimension bar', () => {
     const telemetry = createTelemetryResponse({
       summary: {
         total_calls: 100,
         failed_calls: 8,
         success_rate: 92.5,
-        latency: { samples: 100, sampled: true, avg: 610, p50: 420, p95: 1350 },
-        ttft: { samples: 85, sampled: false, avg: 180, p50: 145, p95: 380 },
-        tps: { samples: 0, sampled: false, avg: null, p50: null, p95: null },
+        latency: { samples: 100, sampled: true, min: 210, avg: 610, max: 1850, p50: 420, p95: 1350 },
+        ttft: { samples: 85, sampled: false, min: 70, avg: 180, max: 520, p50: 145, p95: 380 },
+        tps: { samples: 0, sampled: false, min: null, avg: null, max: null, p50: null, p95: null },
       },
     });
+    const usage = createMockUsage(telemetry);
     let renderer!: ReactTestRenderer;
     act(() => {
-      renderer = create(<PerformanceTab usage={createMockUsage(telemetry)} />);
+      renderer = create(<PerformanceTab usage={usage} />);
     });
 
     const banner = renderer.root.findByProps({ 'data-testid': 'telemetry-coverage-banner' });
     expect(getText(banner)).toContain('usage_analytics.telemetry_sampled_badge');
     expect(getText(banner)).toContain('320');
     expect(getText(banner)).toContain('500');
-    // Duplicate missing-response-model notice removed from top banner (lives only in SubstitutionPairsPanel)
     expect(getText(banner)).not.toContain('telemetry_missing_response_model_notice');
     const subCaption = renderer.root.findByProps({ 'data-testid': 'substitution-missing-model-caption' });
     expect(getText(subCaption)).toContain('14');
 
-    // Dimension bar moved out of PerformanceChart and placed above matrix panel
-    expect(renderer.root.findByProps({ 'data-testid': 'telemetry-dimension-bar' })).toBeDefined();
+    // Floating dimension bar removed; MoversPanel hosts local dimension switcher; MatrixPanel hosts 4-way switcher
+    expect(renderer.root.findAllByProps({ 'data-testid': 'telemetry-dimension-bar' })).toHaveLength(0);
     const chartPanel = renderer.root.findByProps({ 'data-testid': 'performance-telemetry-chart-panel' });
     expect(chartPanel.findAllByProps({ id: 'perf-dimension-model' })).toHaveLength(0);
+    const matrixPanel = renderer.root.findByProps({ 'data-testid': 'model-provider-matrix-panel' });
+    const matrixGroup = matrixPanel.findByProps({ role: 'group' });
+    expect(matrixGroup.findAllByType('button').map((b) => getText(b))).toEqual([
+      'usage_analytics.telemetry_matrix_tab_cross_provider',
+      'usage_analytics.telemetry_matrix_tab_model',
+      'usage_analytics.telemetry_matrix_tab_provider',
+      'usage_analytics.telemetry_matrix_tab_credential',
+    ]);
+    const moversPanel = renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' });
+    const moversGroup = moversPanel.findByProps({ role: 'group' });
+    expect(moversGroup.findAllByType('button').map((b) => getText(b))).toEqual([
+      'usage_analytics.dimension_model',
+      'usage_analytics.dimension_provider',
+      'usage_analytics.dimension_credential',
+    ]);
 
     const kpiGrid = renderer.root.findByProps({ 'data-testid': 'telemetry-kpi-grid' });
     const kpiText = getText(kpiGrid);
+    expect(kpiText).toContain('usage_analytics.telemetry_strip_tps_title');
+    expect(kpiText).toContain('usage_analytics.telemetry_strip_ttft_title');
+    expect(kpiText).toContain('usage_analytics.telemetry_strip_latency_title');
+    expect(kpiText).toContain('usage_analytics.telemetry_series_avg');
     expect(kpiText).toContain('92.5%');
     expect(kpiText).not.toContain('9250');
-    expect(kpiText).toContain('145ms');
-    expect(kpiText).toContain('420ms');
+    expect(kpiText).toContain('180ms');
+    expect(kpiText).toContain('70ms');
+    expect(kpiText).toContain('520ms');
+    expect(kpiText).toContain('610ms');
+    expect(kpiText).toContain('210ms');
+    expect(kpiText).toContain('1.85s');
     expect(kpiText).toContain('—');
     expect(kpiText).not.toContain('0.0 tok/s');
-
-    // Exact + non-truncated hides top coverage banner entirely; isTransitioning sets aria-busy without blanking tab
+    // Distribution gauge markers position accurately along [min, max]
+    const ttftMarker = renderer.root.findByProps({ 'data-testid': 'telemetry-gauge-marker-ttft' });
+    expect(ttftMarker.props.style.left).toBe('24.4%');
+    // In timeline mode all metrics are visible simultaneously so summary cells stay calm (no click handler)
+    expect(
+      renderer.root.findByProps({ 'data-testid': 'telemetry-summary-ttft' }).props.onClick
+    ).toBeUndefined();
+    // Legacy stats without min/max gracefully fall back to inline sample count
     act(() => {
       renderer.update(
         <PerformanceTab
@@ -515,9 +562,12 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     expect(renderer.root.findAllByProps({ 'data-testid': 'telemetry-coverage-banner' })).toHaveLength(0);
     expect(renderer.root.findByProps({ 'data-testid': 'performance-tab' }).props['aria-busy']).toBe(true);
     expect(renderer.root.findByProps({ 'data-testid': 'telemetry-transitioning-hint' })).toBeDefined();
+    expect(getText(renderer.root.findByProps({ 'data-testid': 'telemetry-kpi-grid' }))).toContain(
+      'usage_analytics.telemetry_samples_inline count=100'
+    );
   });
 
-  it('breaks null line gaps with connectNulls=false, restricts TTFT mode toggle to TPS view, fixes right margin, and supports scatter P99/all/log scales + reference line + XSS escaping', () => {
+  it('renders dual-track synchronized timeline with TTFT+generation stack, peak markers, TPS curve, anomaly summary, and scatter P99/all/log scales + XSS escaping', () => {
     const outlierScatter = [
       ...Array.from({ length: 99 }, (_, i) => ({
         timestamp_ms: BASE_MS + i * 1000,
@@ -539,33 +589,82 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
       },
     ];
     const telemetry = createTelemetryResponse({ scatter: outlierScatter });
+    const usageTimeline = createMockUsage(telemetry, { perfView: 'tps' });
     let renderer!: ReactTestRenderer;
     act(() => {
-      renderer = create(<PerformanceTab usage={createMockUsage(telemetry, { perfView: 'tps' })} />);
+      renderer = create(<PerformanceTab usage={usageTimeline} />);
     });
 
-    const chartPanelTps = renderer.root.findByProps({ 'data-testid': 'performance-telemetry-chart-panel' });
-    expect(chartPanelTps.findAllByProps({ 'aria-label': 'usage_analytics.telemetry_tps_mode_label' })).toHaveLength(1);
-    expect(chartPanelTps.findAllByProps({ 'data-testid': 'scatter-scale-tabs' })).toHaveLength(0);
-
-    const lineChart = renderer.root
-      .findByProps({ 'data-testid': 'performance-chart-tps' })
-      .findByType(EChartsView);
-    expect(lineChart.props.option.grid.right).toBe(28);
-    expect(lineChart.props.option.grid.containLabel).toBe(true);
-    expect(lineChart.props.option.series[0].connectNulls).toBe(false);
-    expect(lineChart.props.option.series[0].data).toEqual([45.0, null]);
-    expect(lineChart.props.option.series[1].data).toEqual([70.0, null]);
-
-    // TTFT mode toggle hidden on ttft & latency views
-    act(() => {
-      renderer.update(<PerformanceTab usage={createMockUsage(telemetry, { perfView: 'ttft' })} />);
+    const chartPanelTimeline = renderer.root.findByProps({
+      'data-testid': 'performance-telemetry-chart-panel',
     });
     expect(
-      renderer.root
-        .findByProps({ 'data-testid': 'performance-telemetry-chart-panel' })
-        .findAllByProps({ 'aria-label': 'usage_analytics.telemetry_tps_mode_label' })
-    ).toHaveLength(0);
+      chartPanelTimeline.findAllByProps({ 'aria-label': 'usage_analytics.telemetry_tps_mode_label' })
+    ).toHaveLength(1);
+    expect(chartPanelTimeline.findAllByProps({ 'data-testid': 'scatter-scale-tabs' })).toHaveLength(
+      0
+    );
+    // Automatic 1-line anomaly summary bar is present above the dual-track chart
+    const trendSummary = renderer.root.findByProps({ 'data-testid': 'telemetry-trend-summary' });
+    expect(getText(trendSummary)).toContain('usage_analytics.telemetry_trend_summary_latency_peak');
+
+    const dualChart = renderer.root
+      .findByProps({ 'data-testid': 'performance-chart-tps' })
+      .findByType(EChartsView);
+    // Dual-track layout: 2 grids + linked crosshair + 2 xAxes + 3 yAxes
+    expect(dualChart.props.option.grid).toHaveLength(2);
+    expect(dualChart.props.option.axisPointer.link).toEqual([{ xAxisIndex: 'all' }]);
+    expect(dualChart.props.option.xAxis).toHaveLength(2);
+    expect(dualChart.props.option.yAxis).toHaveLength(3);
+    expect(dualChart.props.option.yAxis[0].min).toBe(0);
+    expect(dualChart.props.option.yAxis[1].min).toBe(0);
+    // Per-track titles & legends prevent cross-track clutter
+    expect(dualChart.props.option.title).toHaveLength(2);
+    expect(dualChart.props.option.legend).toHaveLength(2);
+    // Top track: TTFT wait + Generation stacked bars + elevated Failure Spike marker
+    // Bottom track: Requests load bars + Stream TPS area curve
+    const seriesByName = (name: string) =>
+      dualChart.props.option.series.find((s: { name: string }) => s.name === name);
+    const ttftSeries = seriesByName('usage_analytics.telemetry_series_ttft_wait');
+    const genSeries = seriesByName('usage_analytics.telemetry_series_generation');
+    const failedSeries = seriesByName('usage_analytics.telemetry_series_failed_spike');
+    const callsSeries = seriesByName('usage_analytics.telemetry_series_calls_load');
+    const tpsSeries = seriesByName('usage_analytics.telemetry_series_tps_line');
+
+    expect(ttftSeries.stack).toBe('latency-breakdown');
+    expect(ttftSeries.data).toEqual([175, null]);
+    expect(genSeries.stack).toBe('latency-breakdown');
+    expect(genSeries.data).toEqual([405, null]);
+    expect(failedSeries.symbol).toBe('circle');
+    expect(failedSeries.data[0].failed).toBe(5);
+    expect(callsSeries.data).toEqual([60, 40]);
+    expect(tpsSeries.connectNulls).toBe(false);
+    expect(tpsSeries.showSymbol).toBe(true);
+    expect(tpsSeries.data).toEqual([{ value: 48.0, symbolSize: 7 }, null]);
+
+    // Unified synchronized tooltip reports TTFT, Total Latency (with generation breakdown), TPS min/avg/max, and calls
+    const lineFormatter = dualChart.props.option.tooltip.formatter as (raw: unknown) => string;
+    const lineTooltipHtml = lineFormatter([{ axisValueLabel: '10:00', dataIndex: 0, value: 48.0 }]);
+    expect(lineTooltipHtml).toContain('175ms');
+    expect(lineTooltipHtml).toContain('580ms');
+    expect(lineTooltipHtml).toContain('405ms');
+    expect(lineTooltipHtml).toContain('48.0 tok/s');
+    expect(lineTooltipHtml).toContain('24.0');
+    expect(lineTooltipHtml).toContain('84.0');
+    expect(lineTooltipHtml).toContain('60');
+
+    // Scatter view: clicking a summary strip cell while in scatter switches back to timeline, and scatter keeps a unified summary bar for equal height
+    const usageScatter = createMockUsage(telemetry, { perfView: 'scatter' });
+    act(() => {
+      renderer.update(<PerformanceTab usage={usageScatter} />);
+    });
+    act(() => {
+      renderer.root.findByProps({ 'data-testid': 'telemetry-summary-ttft' }).props.onClick();
+    });
+    expect(usageScatter.setPerfView).toHaveBeenCalledWith('ttft');
+    expect(
+      getText(renderer.root.findByProps({ 'data-testid': 'telemetry-trend-summary' }))
+    ).toContain('usage_analytics.telemetry_scatter_summary');
 
     // Scatter view: default Focus P99 clips outlier, shows badge, has diagonal reference line, escapes XSS
     act(() => {
@@ -637,15 +736,20 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
       renderer = create(<PerformanceTab usage={createMockUsage(telemetry)} />);
     });
 
-    // Movers: z-score rendered on normal/silent, omitted on kind === 'new' with New · N reqs badge
+    // Movers: z-score tucked into row tooltip/data-z-score on normal/silent, omitted on kind === 'new' with New · N reqs label
     const moversPanel = renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' });
     const moversText = getText(moversPanel);
-    expect(moversText).toContain('z = +3.4');
-    expect(moversText).toContain('z = -3.8');
-    expect(moversText).not.toContain('z = +2.1');
+    const moverRows = moversPanel.findAllByType('li');
+    const zScores = moverRows.map((li) => li.props['data-z-score']).filter(Boolean);
+    expect(zScores).toContain('z = +3.4');
+    expect(zScores).toContain('z = -3.8');
+    expect(zScores).not.toContain('z = +2.1');
     expect(moversText).toContain('usage_analytics.telemetry_mover_new_calls calls=15');
     expect(moversText).toContain('usage_analytics.telemetry_mover_silent');
 
+    // Stability summary bar summarizes total failures, top causes, and peak bucket
+    const stabilitySummary = renderer.root.findByProps({ 'data-testid': 'stability-summary-bar' });
+    expect(getText(stabilitySummary)).toContain('usage_analytics.telemetry_stability_summary');
     // Stability lanes: 6 lanes including client_canceled_499
     const lanesChartBefore = renderer.root
       .findByProps({ 'data-testid': 'stability-lanes-chart' })
@@ -746,24 +850,56 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     expect(renderer.root.findByProps({ 'data-testid': 'substitution-pair-drill-0' }).props.disabled).toBe(true);
   });
 
-  it('groups multi-provider matrix rows by default, supports show-all and top-10 expand/collapse', () => {
-    const makeRow = (key: string, secondary_key: string, calls: number, success_rate = 97) => ({
+  it('groups cross-provider models by default with takeaways/cues, preserves groups on sort, collapses single-provider models in footer, and falls back when none are shared', () => {
+    const makeRow = (
+      key: string,
+      secondary_key: string,
+      calls: number,
+      success_rate = 97,
+      ttftAvg = 100,
+      latencyAvg = 300,
+      tpsAvg = 50
+    ) => ({
       key,
       secondary_key,
       calls,
-      failed_calls: 0,
+      failed_calls: Math.round((calls * (100 - success_rate)) / 100),
       success_rate,
-      latency: { samples: calls, sampled: false, avg: 300, p50: 280, p95: 700 },
-      ttft: { samples: calls, sampled: false, avg: 100, p50: 90, p95: 200 },
-      tps: { samples: calls, sampled: false, avg: 50, p50: 48, p95: 70 },
+      latency: {
+        samples: calls,
+        sampled: false,
+        min: Math.round(latencyAvg * 0.6),
+        avg: latencyAvg,
+        max: Math.round(latencyAvg * 1.8),
+        p50: latencyAvg,
+        p95: Math.round(latencyAvg * 1.5),
+      },
+      ttft: {
+        samples: calls,
+        sampled: false,
+        min: Math.round(ttftAvg * 0.5),
+        avg: ttftAvg,
+        max: Math.round(ttftAvg * 1.9),
+        p50: ttftAvg,
+        p95: Math.round(ttftAvg * 1.6),
+      },
+      tps: {
+        samples: calls,
+        sampled: false,
+        min: tpsAvg * 0.7,
+        avg: tpsAvg,
+        max: tpsAvg * 1.4,
+        p50: tpsAvg,
+        p95: tpsAvg * 1.3,
+      },
     });
     const matrixRows = [
-      makeRow('single-huge', 'only-prov', 500, 99),
-      makeRow('shared-a', 'prov-1', 100, 75),
-      makeRow('shared-b', 'prov-1', 80, 90),
-      makeRow('shared-a', 'prov-2', 60, 96),
-      makeRow('shared-b', 'prov-2', 50, 98),
-      ...Array.from({ length: 8 }, (_, idx) => makeRow(`solo-${idx}`, 'only-prov', 20 - idx, 95)),
+      makeRow('single-huge', 'only-prov', 500, 99, 90, 220, 60),
+      makeRow('shared-a', 'prov-1', 100, 75, 100, 300, 40),
+      makeRow('shared-a', 'prov-2', 60, 96, 160, 450, 60),
+      makeRow('shared-b', 'prov-1', 80, 90, 80, 240, 55),
+      makeRow('shared-b', 'prov-2', 50, 98, 80, 240, 55),
+      ...Array.from({ length: 6 }, (_, idx) => makeRow(`solo-${idx}`, 'only-prov', 20 - idx, 95)),
     ];
     const telemetry = createTelemetryResponse({ model_provider_matrix: matrixRows });
     let renderer!: ReactTestRenderer;
@@ -771,28 +907,72 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
       renderer = create(<PerformanceTab usage={createMockUsage(telemetry)} />);
     });
 
-    // Multi-provider defaults ON: single-huge omitted, shared-a rows immediately adjacent (total 160 > shared-b total 130)
-    expect(renderer.root.findByProps({ 'data-testid': 'matrix-multi-provider-toggle' }).props['aria-pressed']).toBe(true);
-    expect(getText(renderer.root.findByProps({ 'data-testid': 'matrix-row-0' }))).toContain('shared-a');
-    expect(getText(renderer.root.findByProps({ 'data-testid': 'matrix-row-0' }))).toContain('prov-1');
-    expect(getText(renderer.root.findByProps({ 'data-testid': 'matrix-row-1' }))).toContain('shared-a');
+    // Old top-header toggle chips are removed
+    expect(renderer.root.findAllByProps({ 'data-testid': 'matrix-multi-provider-toggle' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'matrix-show-all-toggle' })).toHaveLength(0);
+
+    // Multi-provider defaults ON: single-huge hidden, shared-a total (160) > shared-b total (130)
+    const sharedAHeader = renderer.root.findByProps({ 'data-testid': 'matrix-group-header-shared-a' });
+    expect(getText(sharedAHeader)).toContain('shared-a');
+    expect(getText(sharedAHeader)).toContain('count=2');
+    expect(getText(sharedAHeader)).toContain('usage_analytics.telemetry_matrix_fastest_ttft');
+    expect(getText(sharedAHeader)).toContain('prov-1');
+    expect(getText(sharedAHeader)).toContain('usage_analytics.telemetry_matrix_highest_tps');
+    expect(getText(sharedAHeader)).toContain('prov-2');
+    const row0 = renderer.root.findByProps({ 'data-testid': 'matrix-row-0' });
+    expect(getText(row0)).toContain('prov-1');
+    expect(row0.findAllByProps({ 'data-winner': 'true' }).length).toBeGreaterThanOrEqual(1);
+    expect(getText(row0)).toContain('usage_analytics.telemetry_cue_fastest');
     expect(getText(renderer.root.findByProps({ 'data-testid': 'matrix-row-1' }))).toContain('prov-2');
-    expect(getText(renderer.root.findByProps({ 'data-testid': 'matrix-row-2' }))).toContain('shared-b');
+    expect(getText(renderer.root.findByProps({ 'data-testid': 'matrix-row-1' }))).toContain('usage_analytics.telemetry_delta_slower pct=60');
+    expect(getText(row0)).toContain('usage_analytics.telemetry_delta_lower pct=33');
     expect(renderer.root.findAllByProps({ 'data-testid': 'matrix-row-4' })).toHaveLength(0);
 
-    // Show all -> capped to top 10 with expand toggle
+    // Sorting by TTFT defaults ascending (fastest first) without splitting model groups
+    const table = renderer.root.findByProps({ 'data-testid': 'model-provider-matrix-table' });
+    const ttftSortBtn = table
+      .findAllByType('button')
+      .find((b) => getText(b).includes('usage_analytics.telemetry_col_ttft'))!;
     act(() => {
-      renderer.root.findByProps({ 'data-testid': 'matrix-show-all-toggle' }).props.onClick();
+      ttftSortBtn.props.onClick();
     });
-    expect(renderer.root.findAllByProps({ 'data-testid': 'matrix-row-9' })).toHaveLength(1);
-    expect(renderer.root.findAllByProps({ 'data-testid': 'matrix-row-10' })).toHaveLength(0);
-    const expandToggle = renderer.root.findByProps({ 'data-testid': 'matrix-expand-toggle' });
-    expect(getText(expandToggle)).toContain('total=13');
+    // shared-b (best 80ms) moves before shared-a (best 100ms), providers remain grouped inside each model
+    expect(renderer.root.findByProps({ 'data-testid': 'matrix-row-0' }).props['data-model']).toBe('shared-b');
+    expect(renderer.root.findByProps({ 'data-testid': 'matrix-row-1' }).props['data-model']).toBe('shared-b');
+    expect(renderer.root.findByProps({ 'data-testid': 'matrix-row-2' }).props['data-model']).toBe('shared-a');
+    expect(renderer.root.findByProps({ 'data-testid': 'matrix-row-3' }).props['data-model']).toBe('shared-a');
 
+    // Footer disclosure toggles including single-provider models and respects group collapse limit (6)
+    const singleFooter = renderer.root.findByProps({ 'data-testid': 'matrix-single-provider-footer' });
+    expect(getText(singleFooter)).toContain('count=7');
+    act(() => {
+      renderer.root.findByProps({ 'data-testid': 'matrix-single-provider-toggle' }).props.onClick();
+    });
+    expect(renderer.root.findAllByProps({ 'data-testid': 'matrix-row-6' })).toHaveLength(1);
+    const expandToggle = renderer.root.findByProps({ 'data-testid': 'matrix-expand-toggle' });
+    expect(getText(expandToggle)).toContain('total=9');
     act(() => {
       expandToggle.props.onClick();
     });
-    expect(renderer.root.findAllByProps({ 'data-testid': 'matrix-row-12' })).toHaveLength(1);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'matrix-row-10' })).toHaveLength(1);
+
+    // Single-provider-only fallback notice when no multi-provider models exist
+    act(() => {
+      renderer.update(
+        <PerformanceTab
+          usage={createMockUsage(
+            createTelemetryResponse({
+              model_provider_matrix: [makeRow('only-model', 'only-prov', 100, 99)],
+            })
+          )}
+        />
+      );
+    });
+    expect(
+      renderer.root.findByProps({ 'data-testid': 'matrix-single-provider-fallback-notice' })
+    ).toBeDefined();
+    expect(renderer.root.findAllByProps({ 'data-testid': 'matrix-single-provider-footer' })).toHaveLength(0);
+    expect(getText(renderer.root.findByProps({ 'data-testid': 'matrix-row-0' }))).toContain('only-prov');
   });
 
   it('distinguishes variant suffix normalizations and shows reassuring empty state when Unexpected only finds none', () => {
@@ -1011,15 +1191,44 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
       );
     });
 
-    const matrixTabs = renderer.root
-      .findByProps({ 'data-testid': 'model-provider-matrix-panel' })
-      .findAllByType('button');
-    const dimTab = matrixTabs.find((b) =>
-      getText(b).includes('usage_analytics.telemetry_matrix_tab_dimension')
-    )!;
+    const setPerfDimension = vi.fn();
     act(() => {
-      dimTab.props.onClick({ stopPropagation: () => {} });
+      renderer.update(
+        <PerformanceTab
+          usage={createMockUsage(telemetry, {
+            perfDimension: 'provider',
+            setPerfDimension,
+            bounds: { fromMs: BASE_MS, toMs: BASE_MS + 2 * HOUR_MS },
+          })}
+        />
+      );
     });
+
+    // Local switcher in MoversPanel syncs setPerfDimension
+    const moversPanel = renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' });
+    const moversCredBtn = moversPanel
+      .findByProps({ role: 'group' })
+      .findAllByType('button')
+      .find((b) => getText(b) === 'usage_analytics.dimension_credential')!;
+    act(() => {
+      moversCredBtn.props.onClick({
+        stopPropagation: () => {},
+      });
+    });
+    expect(setPerfDimension).toHaveBeenCalledWith('credential');
+
+    // Matrix 4-way switcher syncs setPerfDimension and displays dimension rows using displayed response dimension ('model')
+    const matrixPanel = renderer.root.findByProps({ 'data-testid': 'model-provider-matrix-panel' });
+    const matrixProvBtn = matrixPanel
+      .findByProps({ role: 'group' })
+      .findAllByType('button')
+      .find((b) => getText(b) === 'usage_analytics.telemetry_matrix_tab_provider')!;
+    act(() => {
+      matrixProvBtn.props.onClick({
+        stopPropagation: () => {},
+      });
+    });
+    expect(setPerfDimension).toHaveBeenCalledWith('provider');
 
     const matrixTable = renderer.root.findByProps({ 'data-testid': 'model-provider-matrix-table' });
     expect(getText(matrixTable)).toContain('usage_analytics.col_model');
@@ -1058,5 +1267,192 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     const chip499 = renderer.root.findByProps({ 'data-testid': 'stability-lane-chip-client_canceled_499' });
     expect(String(chip499.props.className)).not.toContain('is-active');
     expect(String(chip499.props.className)).toContain('laneChipActive');
+  });
+
+  it('labels legacy P50-only buckets explicitly, breaks empty hour gaps, keeps partial-tie takeaways sort-independent, handles unattributed providers, supports dual calls/success sort, snaps back on rejected dimension switch, and uses neutral TPS wording for include_ttft', () => {
+    const h0 = Date.UTC(2026, 2, 15, 10, 0, 0);
+    const h3 = Date.UTC(2026, 2, 15, 13, 0, 0);
+
+    // 1. Legacy P50-only buckets (no *_avg*) must NOT be labeled as Avg
+    const legacyTelemetry = createTelemetryResponse({
+      tps_mode: 'include_ttft',
+      buckets: [
+        {
+          bucket_ms: h0,
+          calls: 20,
+          failed_calls: 0,
+          latency_p50_ms: 300,
+          latency_p95_ms: 900,
+          ttft_p50_ms: 120,
+          ttft_p95_ms: 320,
+          tps_p50: 45.0,
+          tps_p95: 72.0,
+          rate_limit_429: 0,
+          upstream_5xx: 0,
+          stream_truncated: 0,
+          force_cooldown: 0,
+          client_canceled_499: 0,
+          other_failed: 0,
+        },
+        {
+          bucket_ms: h3,
+          calls: 15,
+          failed_calls: 0,
+          latency_p50_ms: 350,
+          latency_p95_ms: 980,
+          ttft_p50_ms: 140,
+          ttft_p95_ms: 360,
+          tps_p50: 50.0,
+          tps_p95: 78.0,
+          rate_limit_429: 0,
+          upstream_5xx: 0,
+          stream_truncated: 0,
+          force_cooldown: 0,
+          client_canceled_499: 0,
+          other_failed: 0,
+        },
+      ],
+    });
+
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <PerformanceTab
+          usage={createMockUsage(legacyTelemetry, { perfView: 'tps', tpsMode: 'include_ttft' })}
+        />
+      );
+    });
+
+    // Neutral TPS wording in include_ttft mode
+    expect(getText(renderer.root.findByProps({ 'data-testid': 'telemetry-kpi-grid' }))).toContain(
+      'usage_analytics.telemetry_strip_tps_title_all'
+    );
+    expect(
+      getText(renderer.root.findByProps({ 'data-testid': 'model-provider-matrix-table' }))
+    ).toContain('usage_analytics.telemetry_col_tps_all');
+
+    // Legacy fallback labels P50/P95 explicitly on dual-track series and inserts 2 null gap slots between 10:00 and 13:00 (total 4 slots)
+    const legacyChart = renderer.root
+      .findByProps({ 'data-testid': 'performance-chart-tps' })
+      .findByType(EChartsView);
+    expect(legacyChart.props.option.legend).toHaveLength(2);
+    expect(legacyChart.props.option.legend[0].data).toEqual([
+      'usage_analytics.telemetry_series_ttft_wait (P50)',
+      'usage_analytics.telemetry_series_generation (P50)',
+    ]);
+    expect(legacyChart.props.option.legend[1].data).toEqual([
+      'usage_analytics.telemetry_series_tps_line (P50)',
+      'usage_analytics.telemetry_series_calls_load',
+    ]);
+    const legacyTpsSeries = legacyChart.props.option.series.find(
+      (s: { name: string }) => s.name === 'usage_analytics.telemetry_series_tps_line (P50)'
+    );
+    expect(legacyTpsSeries.data).toEqual([
+      { value: 45.0, symbolSize: 7 },
+      null,
+      null,
+      { value: 50.0, symbolSize: 7 },
+    ]);
+    // 2. Partial tie (prov-a and prov-b tie for TTFT 100ms, prov-c is 200ms; prov-a alone leads TPS)
+    //    plus an unattributed blank-provider row that must NOT count as a provider or win
+    const tieTelemetry = createTelemetryResponse({
+      dimension: 'model',
+      model_provider_matrix: [
+        {
+          key: 'tie-model',
+          secondary_key: 'prov-b',
+          calls: 200,
+          failed_calls: 10,
+          success_rate: 95.0,
+          ttft: { samples: 200, sampled: false, min: 60, avg: 100, max: 200, p50: 100, p95: 180 },
+          latency: { samples: 200, sampled: false, min: 300, avg: 500, max: 900, p50: 500, p95: 800 },
+          tps: { samples: 200, sampled: false, min: 30, avg: 50, max: 70, p50: 50, p95: 68 },
+        },
+        {
+          key: 'tie-model',
+          secondary_key: 'prov-a',
+          calls: 100,
+          failed_calls: 1,
+          success_rate: 99.0,
+          ttft: { samples: 100, sampled: false, min: 50, avg: 100, max: 190, p50: 100, p95: 170 },
+          latency: { samples: 100, sampled: false, min: 250, avg: 450, max: 850, p50: 440, p95: 760 },
+          tps: { samples: 100, sampled: false, min: 45, avg: 80, max: 100, p50: 80, p95: 95 },
+        },
+        {
+          key: 'tie-model',
+          secondary_key: 'prov-c',
+          calls: 50,
+          failed_calls: 0,
+          success_rate: 100.0,
+          ttft: { samples: 2, sampled: false, min: 180, avg: 200, max: 220, p50: 200, p95: 220 },
+          latency: { samples: 50, sampled: false, min: 400, avg: 800, max: 1400, p50: 780, p95: 1200 },
+          tps: { samples: 50, sampled: false, min: 20, avg: 40, max: 60, p50: 40, p95: 55 },
+        },
+        {
+          key: 'tie-model',
+          secondary_key: '',
+          calls: 10,
+          failed_calls: 0,
+          success_rate: 100.0,
+          ttft: { samples: 10, sampled: false, min: 10, avg: 20, max: 30, p50: 20, p95: 30 },
+          latency: { samples: 10, sampled: false, min: 40, avg: 60, max: 80, p50: 60, p95: 80 },
+          tps: { samples: 10, sampled: false, min: 120, avg: 150, max: 180, p50: 150, p95: 170 },
+        },
+      ],
+    });
+
+    act(() => {
+      renderer.update(
+        <PerformanceTab
+          usage={createMockUsage(tieTelemetry, {
+            perfDimension: 'provider',
+            telemetryError: 'Provider dimension failed',
+            isTransitioning: false,
+          })}
+        />
+      );
+    });
+
+    const tieHeader = renderer.root.findByProps({ 'data-testid': 'matrix-group-header-tie-model' });
+    // Attributed provider count excludes blank-provider row (3, not 4)
+    expect(getText(tieHeader)).toContain('count=3');
+    // Deterministic tie display: prov-a / prov-b for TTFT and prov-a for TPS (never overall_leader)
+    expect(getText(tieHeader)).toContain('prov-a / prov-b');
+    expect(getText(tieHeader)).not.toContain('usage_analytics.telemetry_matrix_overall_leader');
+
+    // Unattributed row renders unattributed label, never marked as a winner
+    const unattributedRow = renderer.root.findByProps({ 'data-testid': 'matrix-row-3' });
+    expect(getText(unattributedRow)).toContain('usage_analytics.telemetry_matrix_unattributed_provider');
+    expect(unattributedRow.findAllByProps({ 'data-winner': 'true' })).toHaveLength(0);
+    // Low-sample inline cue shown for prov-c TTFT (2 samples < 5)
+    const provCRow = renderer.root.findByProps({ 'data-testid': 'matrix-row-2' });
+    expect(getText(provCRow)).toContain('usage_analytics.telemetry_samples_inline');
+
+    // Dual sort button for success_rate works in Cross-Provider mode and keeps takeaway unchanged
+    const table = renderer.root.findByProps({ 'data-testid': 'model-provider-matrix-table' });
+    const successSortBtn = table
+      .findAllByType('button')
+      .find((b) => getText(b).includes('usage_analytics.col_success_rate'))!;
+    act(() => {
+      successSortBtn.props.onClick();
+    });
+    const tieHeaderAfterSort = renderer.root.findByProps({
+      'data-testid': 'matrix-group-header-tie-model',
+    });
+    expect(getText(tieHeaderAfterSort)).toContain('prov-a / prov-b');
+    expect(getText(renderer.root.findByProps({ 'data-testid': 'matrix-row-0' }))).toContain('prov-c');
+
+    // Rejected dimension switch (requested 'provider', retained 'model', isTransitioning=false)
+    // keeps Movers active tab aligned with retained 'model' instead of stale 'provider'
+    const moversPanel = renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' });
+    const moverButtons = moversPanel.findAllByType('button');
+    const modelMoverTab = moverButtons.find((b) =>
+      getText(b).includes('usage_analytics.dimension_model')
+    )!;
+    const providerMoverTab = moverButtons.find((b) =>
+      getText(b).includes('usage_analytics.dimension_provider')
+    )!;
+    expect(modelMoverTab.props['aria-pressed']).toBe(true);
+    expect(providerMoverTab.props['aria-pressed']).toBe(false);
   });
 });

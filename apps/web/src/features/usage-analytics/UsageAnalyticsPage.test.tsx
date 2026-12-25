@@ -615,19 +615,28 @@ const createUsageState = (
         total_calls: 12,
         failed_calls: 1,
         success_rate: 91.7,
-        latency: { samples: 12, sampled: false, avg: 250, p50: 240, p95: 420 },
-        ttft: { samples: 10, sampled: false, avg: 110, p50: 105, p95: 180 },
-        tps: { samples: 10, sampled: false, avg: 44, p50: 42.0, p95: 68.0 },
+        latency: { samples: 12, sampled: false, min: 150, avg: 250, max: 480, p50: 240, p95: 420 },
+        ttft: { samples: 10, sampled: false, min: 80, avg: 110, max: 210, p50: 105, p95: 180 },
+        tps: { samples: 10, sampled: false, min: 28.5, avg: 44.0, max: 72.0, p50: 42.0, p95: 68.0 },
       },
       buckets: [
         {
           bucket_ms: BASE_MS,
           calls: 12,
           failed_calls: 1,
+          latency_min_ms: 150,
+          latency_avg_ms: 250,
+          latency_max_ms: 480,
           latency_p50_ms: 240,
           latency_p95_ms: 420,
+          ttft_min_ms: 80,
+          ttft_avg_ms: 110,
+          ttft_max_ms: 210,
           ttft_p50_ms: 105,
           ttft_p95_ms: 180,
+          tps_min: 28.5,
+          tps_avg: 44.0,
+          tps_max: 72.0,
           tps_p50: 42.0,
           tps_p95: 68.0,
           rate_limit_429: 1,
@@ -989,10 +998,10 @@ describe('UsageAnalyticsPage', () => {
     const renderer = renderPage();
     const text = getText(renderer.root);
 
-    expect(text).toContain('usage_analytics.telemetry_kpi_tps_p50');
-    expect(text).toContain('usage_analytics.telemetry_kpi_ttft_p50');
-    expect(text).toContain('usage_analytics.telemetry_kpi_latency_p50');
-    expect(text).toContain('42.0 tok/s');
+    expect(text).toContain('usage_analytics.telemetry_strip_tps_title');
+    expect(text).toContain('usage_analytics.telemetry_strip_ttft_title');
+    expect(text).toContain('usage_analytics.telemetry_strip_latency_title');
+    expect(text).toContain('44.0 tok/s');
     expect(text).toContain('91.7%');
     expect(renderer.root.findAllByType(EChartsView).length).toBeGreaterThanOrEqual(2);
     expect(renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' })).toBeDefined();

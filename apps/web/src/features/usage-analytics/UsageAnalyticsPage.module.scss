@@ -2261,11 +2261,12 @@
 .tabViewportContent {
   min-width: 0;
   max-width: 100%;
-  transition: opacity 0.18s ease;
+  transition: opacity 0.14s ease 0s;
 }
 
 .tabViewportTransitioning .tabViewportContent {
-  opacity: 0.82;
+  opacity: 0.9;
+  transition: opacity 0.22s ease 0.28s;
 }
 
 .transitionProgressOverlay {
@@ -2278,8 +2279,9 @@
   height: 0;
   overflow: visible;
   pointer-events: none;
+  opacity: 0;
+  animation: usageTransitionReveal 0.16s ease 0.28s forwards;
 }
-
 .transitionShimmerBar {
   position: absolute;
   top: 0;
@@ -2312,10 +2314,21 @@
   box-shadow: var(--app-specular-highlight);
 }
 
+@keyframes usageTransitionReveal {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
 @keyframes usageTransitionShimmer {
   0% {
     background-position: 100% 0;
   }
+
   100% {
     background-position: -100% 0;
   }

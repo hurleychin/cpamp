@@ -3870,9 +3870,9 @@ describe('usage analytics CSV export', () => {
           total_calls: 10,
           failed_calls: 1,
           success_rate: 90,
-          latency: { samples: 10, sampled: false, avg: 200, p50: 180, p95: 400 },
-          ttft: { samples: 0, sampled: false, avg: null, p50: null, p95: null },
-          tps: { samples: 8, sampled: false, avg: 44, p50: 42.5, p95: 65.25 },
+          latency: { samples: 10, sampled: false, min: 120, avg: 200, max: 450, p50: 180, p95: 400 },
+          ttft: { samples: 0, sampled: false, min: null, avg: null, max: null, p50: null, p95: null },
+          tps: { samples: 8, sampled: false, min: 30.0, avg: 44.25, max: 70.5, p50: 42.5, p95: 65.25 },
         },
         buckets: [],
         by_dimension: [],
@@ -3883,9 +3883,9 @@ describe('usage analytics CSV export', () => {
             calls: 10,
             failed_calls: 1,
             success_rate: 90,
-            latency: { samples: 10, sampled: false, avg: 200, p50: 180, p95: 400 },
-            ttft: { samples: 0, sampled: false, avg: null, p50: null, p95: null },
-            tps: { samples: 8, sampled: false, avg: 44, p50: 42.5, p95: 65.25 },
+            latency: { samples: 10, sampled: false, min: 120, avg: 200, max: 450, p50: 180, p95: 400 },
+            ttft: { samples: 0, sampled: false, min: null, avg: null, max: null, p50: null, p95: null },
+            tps: { samples: 8, sampled: false, min: 30.0, avg: 44.25, max: 70.5, p50: 42.5, p95: 65.25 },
           },
         ],
         scatter: [],
@@ -3899,12 +3899,91 @@ describe('usage analytics CSV export', () => {
     expect(csv).not.toBeNull();
     expect(csv?.content.startsWith('\uFEFF')).toBe(true);
     expect(csv?.content).toContain('\r\n');
+    expect(csv?.content).toContain('ttft_min_ms,ttft_avg_ms,ttft_max_ms');
+    expect(csv?.content).toContain('latency_min_ms,latency_avg_ms,latency_max_ms');
+    expect(csv?.content).toContain('tps_min,tps_avg,tps_max');
     expect(csv?.content).toContain("'=CMD()");
     expect(csv?.content).toContain('90.00%');
-    expect(csv?.content).toContain('42.50');
-    expect(csv?.content).toContain('—');
+    expect(csv?.content).toContain('120,200,450');
+    expect(csv?.content).toContain('30.00,44.25,70.50');
+    expect(csv?.content).toContain('—,—,—');
+    expect(csv?.content).not.toContain('42.50');
     expect(csv?.content).not.toContain('fail_body');
     expect(csv?.content).not.toContain('user_agent');
+  });
+
+  it('exports telemetry by_dimension rows when performance view is in dimension mode', () => {
+    const csv = buildUsageAnalyticsCsvExport({
+      activeTab: 'performance',
+      timeline: [],
+      modelRows: [],
+      apiKeyRows: [],
+      credentialRows: [],
+      providerRows: [],
+      heatmap: [],
+      telemetryTableView: 'dimension',
+      telemetry: {
+        generated_at_ms: 1,
+        tps_mode: 'exclude_ttft',
+        dimension: 'provider',
+        window: {
+          from_ms: 1,
+          to_ms: 2,
+          timezone: 'UTC',
+          requested_granularity: 'hour',
+          granularity: 'hour',
+          coarsened: false,
+        },
+        coverage: {
+          fact_requests: 10,
+          retained_requests: 10,
+          retention_start_ms: null,
+          is_truncated_by_retention: false,
+          missing_response_model_calls: 0,
+        },
+        summary: {
+          total_calls: 10,
+          failed_calls: 0,
+          success_rate: 100,
+          latency: { samples: 10, sampled: false, min: 100, avg: 200, max: 400, p50: 190, p95: 350 },
+          ttft: { samples: 10, sampled: false, min: 50, avg: 80, max: 140, p50: 75, p95: 130 },
+          tps: { samples: 10, sampled: false, min: 30, avg: 55, max: 80, p50: 54, p95: 76 },
+        },
+        buckets: [],
+        by_dimension: [
+          {
+            key: 'anthropic',
+            calls: 10,
+            failed_calls: 0,
+            success_rate: 100,
+            latency: { samples: 10, sampled: false, min: 100, avg: 200, max: 400, p50: 190, p95: 350 },
+            ttft: { samples: 10, sampled: false, min: 50, avg: 80, max: 140, p50: 75, p95: 130 },
+            tps: { samples: 10, sampled: false, min: 30, avg: 55, max: 80, p50: 54, p95: 76 },
+          },
+        ],
+        model_provider_matrix: [
+          {
+            key: 'claude-sonnet-4',
+            secondary_key: 'anthropic',
+            calls: 10,
+            failed_calls: 0,
+            success_rate: 100,
+            latency: { samples: 10, sampled: false, min: 100, avg: 200, max: 400, p50: 190, p95: 350 },
+            ttft: { samples: 10, sampled: false, min: 50, avg: 80, max: 140, p50: 75, p95: 130 },
+            tps: { samples: 10, sampled: false, min: 30, avg: 55, max: 80, p50: 54, p95: 76 },
+          },
+        ],
+        scatter: [],
+        movers: { risers: [], fallers: [], baseline_mode: 'unavailable' },
+        failure_groups: [],
+        substitution_pairs: [],
+      },
+      timeRange: 'today',
+    });
+
+    expect(csv).not.toBeNull();
+    expect(csv?.content).toContain('provider,anthropic,—');
+    expect(csv?.content).not.toContain('model_provider,claude-sonnet-4');
   });
 });
 

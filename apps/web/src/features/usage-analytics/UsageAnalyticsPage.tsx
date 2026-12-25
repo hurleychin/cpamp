@@ -48,7 +48,9 @@ function UsageAnalyticsPageInner() {
     },
     [drawerScopeKey]
   );
-
+  const [perfTableView, setPerfTableView] = useState<'cross_provider' | 'dimension'>(
+    'cross_provider'
+  );
   const csvExport = useMemo(
     () =>
       buildUsageAnalyticsCsvExport({
@@ -69,6 +71,7 @@ function UsageAnalyticsPageInner() {
             ? usage.focusHint
             : 'apiKeys',
         telemetry: usage.telemetryData,
+        telemetryTableView: perfTableView,
         pricingUnavailable,
         timeRange: usage.filters.timeRange,
       }),
@@ -85,6 +88,7 @@ function UsageAnalyticsPageInner() {
       usage.rankings.providers,
       usage.telemetryData,
       usage.trendSeries,
+      perfTableView,
     ]
   );
 
@@ -240,6 +244,8 @@ function UsageAnalyticsPageInner() {
               <PerformanceTab
                 usage={usage}
                 onInspectEntity={setInspectedEntity}
+                matrixViewMode={perfTableView}
+                onMatrixViewModeChange={setPerfTableView}
                 suppressErrorBanner
               />
             ) : null}

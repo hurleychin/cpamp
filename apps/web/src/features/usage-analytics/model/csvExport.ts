@@ -38,6 +38,7 @@ export type UsageAnalyticsCsvExportInput = {
   cubeCredentialRows?: CubeEntityRow[];
   cubeTrend?: CubeTrendResult | null;
   telemetry?: AnalyticsTelemetryResponse | null;
+  telemetryTableView?: 'cross_provider' | 'dimension';
   insightsFocusDimension?: 'apiKeys' | 'models' | 'providers' | 'credentials';
   pricingUnavailable?: boolean;
   timeRange?: string;
@@ -425,31 +426,34 @@ const serializeHeatmapCsv = (
 });
 const formatTelemetryMsForCsv = (
   stats: AnalyticsDistributionStats,
-  field: 'p50' | 'p95'
+  field: 'min' | 'avg' | 'max'
 ): CsvCellValue => {
   if (stats.samples === 0) return UNAVAILABLE_COST_DISPLAY;
   const val = stats[field];
-  if (val === null || !Number.isFinite(val)) return UNAVAILABLE_COST_DISPLAY;
+  if (val === null || val === undefined || !Number.isFinite(val)) return UNAVAILABLE_COST_DISPLAY;
   return Math.round(val);
 };
 
 const formatTelemetryTpsForCsv = (
   stats: AnalyticsDistributionStats,
-  field: 'p50' | 'p95'
+  field: 'min' | 'avg' | 'max'
 ): CsvCellValue => {
   if (stats.samples === 0) return UNAVAILABLE_COST_DISPLAY;
   const val = stats[field];
-  if (val === null || !Number.isFinite(val)) return UNAVAILABLE_COST_DISPLAY;
+  if (val === null || val === undefined || !Number.isFinite(val)) return UNAVAILABLE_COST_DISPLAY;
   return val.toFixed(2);
 };
 
 const serializeTelemetryCsv = (
-  telemetry: AnalyticsTelemetryResponse
+  telemetry: AnalyticsTelemetryResponse,
+  tableView: 'cross_provider' | 'dimension' = 'cross_provider'
 ): { headers: string[]; rows: CsvCellValue[][] } => {
-  const useMatrix = telemetry.model_provider_matrix.length > 0;
+  const useMatrix =
+    tableView === 'cross_provider'
+      ? telemetry.model_provider_matrix.length > 0
+      : telemetry.by_dimension.length === 0 && telemetry.model_provider_matrix.length > 0;
   const sourceRows = useMatrix ? telemetry.model_provider_matrix : telemetry.by_dimension;
   const scopeLabel = useMatrix ? 'model_provider' : telemetry.dimension;
-
   return {
     headers: [
       'scope',
@@ -459,14 +463,17 @@ const serializeTelemetryCsv = (
       'failed_calls',
       'success_rate',
       'ttft_samples',
-      'ttft_p50_ms',
-      'ttft_p95_ms',
+      'ttft_min_ms',
+      'ttft_avg_ms',
+      'ttft_max_ms',
       'latency_samples',
-      'latency_p50_ms',
-      'latency_p95_ms',
+      'latency_min_ms',
+      'latency_avg_ms',
+      'latency_max_ms',
       'tps_samples',
-      'tps_p50',
-      'tps_p95',
+      'tps_min',
+      'tps_avg',
+      'tps_max',
     ],
     rows: sourceRows.map((row) => [
       scopeLabel,
@@ -476,14 +483,17 @@ const serializeTelemetryCsv = (
       row.failed_calls,
       `${Number.isFinite(row.success_rate) ? row.success_rate.toFixed(2) : '0.00'}%`,
       row.ttft.samples,
-      formatTelemetryMsForCsv(row.ttft, 'p50'),
-      formatTelemetryMsForCsv(row.ttft, 'p95'),
+      formatTelemetryMsForCsv(row.ttft, 'min'),
+      formatTelemetryMsForCsv(row.ttft, 'avg'),
+      formatTelemetryMsForCsv(row.ttft, 'max'),
       row.latency.samples,
-      formatTelemetryMsForCsv(row.latency, 'p50'),
-      formatTelemetryMsForCsv(row.latency, 'p95'),
+      formatTelemetryMsForCsv(row.latency, 'min'),
+      formatTelemetryMsForCsv(row.latency, 'avg'),
+      formatTelemetryMsForCsv(row.latency, 'max'),
       row.tps.samples,
-      formatTelemetryTpsForCsv(row.tps, 'p50'),
-      formatTelemetryTpsForCsv(row.tps, 'p95'),
+      formatTelemetryTpsForCsv(row.tps, 'min'),
+      formatTelemetryTpsForCsv(row.tps, 'avg'),
+      formatTelemetryTpsForCsv(row.tps, 'max'),
     ]),
   };
 };
@@ -502,6 +512,7 @@ export const buildUsageAnalyticsCsvExport = ({
   cubeCredentialRows = [],
   cubeTrend = null,
   telemetry = null,
+  telemetryTableView = 'cross_provider',
   insightsFocusDimension = 'apiKeys',
   pricingUnavailable = false,
   timeRange,
@@ -537,7 +548,7 @@ export const buildUsageAnalyticsCsvExport = ({
       telemetry &&
       (telemetry.model_provider_matrix.length > 0 || telemetry.by_dimension.length > 0)
     ) {
-      table = serializeTelemetryCsv(telemetry);
+      table = serializeTelemetryCsv(telemetry, telemetryTableView);
     } else if (cubeTrend && cubeTrend.buckets.length > 0 && cubeTrend.series.length > 0) {
       table = serializeCubeTrendCsv(cubeTrend, pricingUnavailable);
     } else {
