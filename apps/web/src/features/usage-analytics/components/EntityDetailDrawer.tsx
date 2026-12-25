@@ -30,6 +30,8 @@ import {
   formatCompactNumber,
   formatDurationMs,
 } from '@/utils/usage';
+import { useThemeStore } from '@/stores';
+import { resolveAnalyticsEntityIcon } from '../model/entityIcons';
 import { formatUsageUsd, type CubeEntityRow } from '../model/cubePivot';
 import {
   applyCredentialDrillFilters,
@@ -159,14 +161,43 @@ export function EntityDetailDrawer({
     return target.row.label;
   }, [t, target]);
 
+  const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
   const identityIcon = useMemo(() => {
     if (!target) return null;
+    const brandSrc =
+      target.kind === 'client'
+        ? resolveAnalyticsEntityIcon(
+            [target.row.category, identityTitle, ...(target.row.raw_prefixes ?? [])],
+            resolvedTheme,
+            'client'
+          )
+        : target.row.dimension === 'apiKey'
+          ? null
+          : resolveAnalyticsEntityIcon(
+              target.row.dimension === 'credential'
+                ? [target.row.provider, target.row.label, target.row.rawKey]
+                : [target.row.label, target.row.rawKey],
+              resolvedTheme,
+              target.row.dimension
+            );
+    if (brandSrc) {
+      return (
+        <img
+          src={brandSrc}
+          alt=""
+          aria-hidden="true"
+          width={18}
+          height={18}
+          style={{ width: '18px', height: '18px', objectFit: 'contain' }}
+        />
+      );
+    }
     if (target.kind === 'client') return <IconBot size={18} />;
     if (target.row.dimension === 'model') return <IconModelCluster size={18} />;
     if (target.row.dimension === 'provider') return <IconSatellite size={18} />;
     if (target.row.dimension === 'apiKey') return <IconKey size={18} />;
     return <IconShieldCheck size={18} />;
-  }, [target]);
+  }, [identityTitle, resolvedTheme, target]);
 
   const dimensionLabel = useMemo(() => {
     if (!target) return '';

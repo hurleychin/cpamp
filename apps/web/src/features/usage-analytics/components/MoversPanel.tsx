@@ -10,6 +10,7 @@ import type {
 import { formatCompactNumber, UNAVAILABLE_COST_DISPLAY } from '@/utils/usage';
 import { resolveCredentialMetadata } from '../model/filters';
 import type { UsageCredentialDisplayContext } from '../model/types';
+import { AnalyticsEntityIcon } from './AnalyticsEntityIcon';
 import styles from '../UsageAnalyticsPage.module.scss';
 import panelStyles from './PerformancePanels.module.scss';
 export interface MoversPanelProps {
@@ -104,7 +105,15 @@ export function MoversPanel({
         data-z-score={zScoreText}
       >
         <div className={panelStyles.moverTopRow}>
-          <span className={panelStyles.moverName}>{label}</span>
+          <span className={panelStyles.moverName}>
+            <AnalyticsEntityIcon
+              candidates={[label, mover.key]}
+              kind={dimension}
+              size={14}
+              className={panelStyles.entityBrandIcon}
+            />
+            <span className={panelStyles.entityNameEllipsis}>{label}</span>
+          </span>
           {deltaNode}
         </div>
         <div className={panelStyles.moverCompareTrack} aria-hidden="true">

@@ -14,16 +14,15 @@ import performanceChartSource from './charts/PerformanceChart.tsx?raw';
 import sankeyFlowChartSource from './charts/SankeyFlowChart.tsx?raw';
 import usageHeatmapChartSource from './charts/UsageHeatmapChart.tsx?raw';
 import toolbarSource from './components/AnalyticsFilterToolbar.tsx?raw';
-import clientAttributionCardSource from './components/ClientAttributionCard.tsx?raw';
+import entityBreakdownWorkbenchSource from './components/EntityBreakdownWorkbench.tsx?raw';
 import entityDetailDrawerSource from './components/EntityDetailDrawer.tsx?raw';
-import entityRankingGridSource from './components/EntityRankingGrid.tsx?raw';
 import headlineMetricTilesSource from './components/HeadlineMetricTiles.tsx?raw';
 import heatmapDetailPanelSource from './components/HeatmapDetailPanel.tsx?raw';
 import heatmapTabSource from './components/HeatmapTab.tsx?raw';
 import insightsTabSource from './components/InsightsTab.tsx?raw';
-import keyComparisonPanelSource from './components/KeyComparisonPanel.tsx?raw';
 import modelProviderMatrixPanelSource from './components/ModelProviderMatrixPanel.tsx?raw';
 import moversPanelSource from './components/MoversPanel.tsx?raw';
+import overviewBreakdownStripSource from './components/OverviewBreakdownStrip.tsx?raw';
 import performanceTabSource from './components/PerformanceTab.tsx?raw';
 import stabilityLanesPanelSource from './components/StabilityLanesPanel.tsx?raw';
 import substitutionPairsPanelSource from './components/SubstitutionPairsPanel.tsx?raw';
@@ -139,7 +138,6 @@ describe('usage analytics app wiring', () => {
     expect(cubeTrendChartSource).toContain('escapeHtml(');
     expect(performanceChartSource).toContain('escapeHtml(');
     expect(stabilityLanesPanelSource).toContain('escapeHtml(');
-    expect(keyComparisonPanelSource).toContain('escapeHtml(');
     expect(usageHeatmapChartSource).toContain('escapeHtml(');
   });
   it('renders SankeyFlowChart as pure SVG without importing echarts', () => {
@@ -163,10 +161,9 @@ describe('usage analytics app wiring', () => {
       heatmapTabSource,
       heatmapDetailPanelSource,
       headlineMetricTilesSource,
+      overviewBreakdownStripSource,
       tokenAnatomyStripSource,
-      entityRankingGridSource,
-      clientAttributionCardSource,
-      keyComparisonPanelSource,
+      entityBreakdownWorkbenchSource,
       entityDetailDrawerSource,
     ]) {
       expect(source).not.toContain('@/features/monitoring');

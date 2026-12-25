@@ -807,13 +807,14 @@ describe('cubePivot', () => {
       shareOfKey: 0.76,
       heatIntensity: 1,
     });
+    expect(pricedComp.matrixBasis).toBe('cost');
     expect(pricedComp.cells.hash_priced.m2.heatIntensity).toBeCloseTo(24 / 76);
-    // Unpriced key uses calls share (never token share 1% / 99%).
+    // In a cost-based matrix, unpriced cells report null displaySharePct ('—') instead of mixing request '%'.
     expect(pricedComp.cells.hash_unpriced.m1).toMatchObject({
       costSharePct: 0,
       callsSharePct: 36,
-      displaySharePct: 36,
-      shareOfKey: 0.36,
+      displaySharePct: null,
+      shareOfKey: 0,
       heatIntensity: 0,
     });
 
@@ -905,5 +906,32 @@ describe('cubePivot', () => {
     });
 
     expect(result.comparisonValues).toEqual([null, 0, 0, 1.25]);
+  });
+
+  it('applies net token scope consistently across headline metrics, trend, rankings, and sankey while suppressing mismatched token deltas', () => {
+    const cube = sampleCube();
+    const headlineAll = computeHeadlineMetrics(cube.rows, cube.pricing, cube.comparison, false, 'all');
+    const headlineNet = computeHeadlineMetrics(cube.rows, cube.pricing, cube.comparison, false, 'net');
+
+    expect(headlineNet.totalTokens).toBeLessThan(headlineAll.totalTokens);
+    expect(headlineNet.comparisons.totalTokens.kind).toBe('unavailable');
+
+    const trendNet = computeTrendSeries(cube.rows, cube.dims, 'tokens', 'total', 6, null, {
+      granularity: 'hour',
+      tokenScope: 'net',
+    });
+    const trendSum = trendNet.series[0].values.reduce<number>(
+      (acc, v) => acc + (typeof v === 'number' ? v : 0),
+      0
+    );
+    expect(trendSum).toBe(headlineNet.totalTokens);
+
+    const rankingsNet = computeEntityRankings(cube.rows, cube.dims, undefined, undefined, 'net');
+    const rankingTokenSum = rankingsNet.models.reduce((acc, r) => acc + r.totalTokens, 0);
+    expect(rankingTokenSum).toBe(headlineNet.totalTokens);
+    expect(rankingsNet.apiKeys[0].lastActiveBucketMs).toBeGreaterThan(0);
+
+    const sankeyNet = computeSankeyFlow(cube.rows, cube.dims, 'tokens', 8, undefined, 'Other', 'net');
+    expect(sankeyNet.totalValue).toBe(headlineNet.totalTokens);
   });
 });

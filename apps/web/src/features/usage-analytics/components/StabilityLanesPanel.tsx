@@ -41,6 +41,7 @@ import type {
   UsageAnalyticsResolvedGranularity,
   UsageCredentialDisplayContext,
 } from '../model/types';
+import { AnalyticsEntityIcon } from './AnalyticsEntityIcon';
 import styles from '../UsageAnalyticsPage.module.scss';
 import panelStyles from './PerformancePanels.module.scss';
 
@@ -499,7 +500,15 @@ export function StabilityLanesPanel({
                     >
                       <td title={[modelLabel, targetSubline].filter(Boolean).join(' · ')}>
                         <div className={panelStyles.failureTargetCell}>
-                          <span className={panelStyles.failureTargetModel}>{modelLabel}</span>
+                          <span className={panelStyles.failureTargetModel}>
+                            <AnalyticsEntityIcon
+                              candidates={[modelLabel, providerLabel]}
+                              kind="model"
+                              size={14}
+                              className={panelStyles.entityBrandIcon}
+                            />
+                            <span className={panelStyles.entityNameEllipsis}>{modelLabel}</span>
+                          </span>
                           {targetSubline ? (
                             <span className={panelStyles.failureTargetMeta}>{targetSubline}</span>
                           ) : null}

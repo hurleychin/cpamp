@@ -31,6 +31,7 @@ import type {
   UsageAnalyticsRangeBounds,
   UsageCredentialDisplayContext,
 } from '../model/types';
+import { AnalyticsEntityIcon } from './AnalyticsEntityIcon';
 import type { EntityDrawerTarget } from './EntityDetailDrawer';
 import styles from '../UsageAnalyticsPage.module.scss';
 import panelStyles from './PerformancePanels.module.scss';
@@ -894,6 +895,12 @@ export function ModelProviderMatrixPanel({
                       <th scope="colgroup" colSpan={6}>
                         <div className={panelStyles.modelGroupHeaderInner}>
                           <div className={panelStyles.modelGroupHeaderLead}>
+                            <AnalyticsEntityIcon
+                              candidates={[group.modelKey]}
+                              kind="model"
+                              size={15}
+                              className={panelStyles.entityBrandIcon}
+                            />
                             <code className={panelStyles.modelGroupName}>{group.modelKey}</code>
                             <span className={panelStyles.modelGroupDot} aria-hidden="true">
                               ·
@@ -960,7 +967,15 @@ export function ModelProviderMatrixPanel({
                                 .filter(Boolean)
                                 .join(' ')}
                             >
-                              {providerLabel}
+                              {attributed ? (
+                                <AnalyticsEntityIcon
+                                  candidates={[providerLabel]}
+                                  kind="provider"
+                                  size={14}
+                                  className={panelStyles.entityBrandIcon}
+                                />
+                              ) : null}
+                              <span className={panelStyles.entityNameEllipsis}>{providerLabel}</span>
                             </span>
                           </td>
                           {renderReliabilityCell(row, rowIdx)}
@@ -1060,7 +1075,19 @@ export function ModelProviderMatrixPanel({
                     >
                       <td>
                         <div className={styles.telemetryCellPrimary}>
-                          <strong title={displayKey}>{displayKey}</strong>
+                          <span className={panelStyles.entityNameInline}>
+                            <AnalyticsEntityIcon
+                              candidates={
+                                dimension === 'credential'
+                                  ? [row.secondary_key, displayKey, row.key]
+                                  : [displayKey, row.key, row.secondary_key]
+                              }
+                              kind={dimension}
+                              size={15}
+                              className={panelStyles.entityBrandIcon}
+                            />
+                            <strong title={displayKey}>{displayKey}</strong>
+                          </span>
                           {row.secondary_key ? (
                             <span className={styles.telemetrySubMeta}>{row.secondary_key}</span>
                           ) : null}

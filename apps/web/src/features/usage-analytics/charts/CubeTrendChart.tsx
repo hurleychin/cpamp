@@ -1,22 +1,28 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ComposeOption } from 'echarts/core';
-import type { LineSeriesOption } from 'echarts/charts';
+import type { BarSeriesOption, LineSeriesOption } from 'echarts/charts';
 import type {
   GridComponentOption,
   LegendComponentOption,
+  MarkLineComponentOption,
   TooltipComponentOption,
 } from 'echarts/components';
 import { EChartsView } from '@/components/charts/EChartsView';
-import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { SegmentedTabs, type SegmentedTabItem } from '@/components/ui/SegmentedTabs';
-import { formatCompactNumber, formatUsd, UNAVAILABLE_COST_DISPLAY } from '@/utils/usage';
+import { useThemeStore } from '@/stores';
+import { getDataPalette, hexToRgba } from '@/utils/dataPalette';
+import {
+  formatCompactNumber,
+  formatDurationMs,
+  formatUsd,
+  UNAVAILABLE_COST_DISPLAY,
+} from '@/utils/usage';
 import { formatUsageUsd, type CubeTrendResult } from '../model/cubePivot';
-import type { UsageCubeGroupBy, UsageCubeMetricKey } from '../model/types';
+import type { UsageCubeGroupBy, UsageCubeMetricKey, UsageTokenAnatomyScope } from '../model/types';
 import { CUBE_GROUP_BY_OPTIONS } from '../model/urlState';
 import {
-  appendHexAlpha,
   escapeHtml,
   getTooltipOption,
   tooltipHtml,
@@ -26,33 +32,43 @@ import {
 import styles from '../UsageAnalyticsPage.module.scss';
 
 type CubeTrendOption = ComposeOption<
-  LineSeriesOption | GridComponentOption | TooltipComponentOption | LegendComponentOption
+  | BarSeriesOption
+  | LineSeriesOption
+  | GridComponentOption
+  | TooltipComponentOption
+  | LegendComponentOption
+  | MarkLineComponentOption
 >;
 
 export interface CubeTrendChartProps {
   trend: CubeTrendResult;
   groupBy: UsageCubeGroupBy;
   onGroupByChange?: (groupBy: UsageCubeGroupBy) => void;
-  showGroupBySelector?: boolean;
-  compareEnabled: boolean;
+  compareEnabled?: boolean;
   pricingUnavailable?: boolean;
+  tokenScope?: UsageTokenAnatomyScope;
   title?: string;
   subtitle?: string;
+  showGroupBySelector?: boolean;
+  testId?: string;
 }
+
+const isFiniteNumber = (value: number | null | undefined): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
 
 const formatSeriesMetricValue = (
   metric: UsageCubeMetricKey,
   value: number | null | undefined,
   pricingUnavailable: boolean
 ): string => {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
+  if (!isFiniteNumber(value)) {
     return UNAVAILABLE_COST_DISPLAY;
   }
   if (metric === 'cost') {
     return pricingUnavailable ? UNAVAILABLE_COST_DISPLAY : formatUsageUsd(value);
   }
   if (metric === 'latency') {
-    return `${Math.round(value)} ms`;
+    return formatDurationMs(value);
   }
   return formatCompactNumber(value);
 };
@@ -61,34 +77,29 @@ export function CubeTrendChart({
   trend,
   groupBy,
   onGroupByChange,
-  showGroupBySelector = true,
-  compareEnabled,
+  compareEnabled = false,
   pricingUnavailable = false,
+  tokenScope = 'all',
   title,
   subtitle,
+  showGroupBySelector = true,
+  testId = 'cube-trend-card',
 }: CubeTrendChartProps) {
   const { t } = useTranslation();
+  const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
   const chartTheme = useUsageChartTheme();
-  const [showLegend, setShowLegend] = useState(true);
-
-  const metricColor = useMemo(() => {
-    if (trend.metric === 'cost') return chartTheme.metricColors.estimatedCost;
-    if (trend.metric === 'tokens') return chartTheme.metricColors.totalTokens;
-    if (trend.metric === 'latency') return chartTheme.healthColors.latency;
-    return chartTheme.metricColors.requestCount;
-  }, [chartTheme, trend.metric]);
-
+  const palette = useMemo(() => getDataPalette(resolvedTheme), [resolvedTheme]);
+  // Deduplicated multi-series palette (zero duplicate colors across top 6 groups)
   const seriesPalette = useMemo(
     () => [
-      metricColor,
-      chartTheme.metricColors.totalTokens,
-      chartTheme.metricColors.requestCount,
-      chartTheme.metricColors.estimatedCost,
-      chartTheme.healthColors.success,
-      chartTheme.metricColors.cachedTokens,
-      chartTheme.categoryPalette[3],
+      palette.blue,
+      palette.teal,
+      palette.amber,
+      palette.violet,
+      palette.green,
+      palette.cyan,
     ],
-    [chartTheme, metricColor]
+    [palette]
   );
 
   const groupByItems = useMemo<ReadonlyArray<SegmentedTabItem<UsageCubeGroupBy>>>(
@@ -104,61 +115,275 @@ export function CubeTrendChart({
     trend.buckets.length > 0 &&
     trend.series.some(
       (item) =>
-        item.values.some((v) => typeof v === 'number' && Number.isFinite(v) && v > 0) ||
-        (item.callsByBucket.some((c) => c > 0) &&
-          item.values.some((v) => typeof v === 'number' && Number.isFinite(v)))
+        item.values.some((v) => isFiniteNumber(v) && v > 0) ||
+        (item.callsByBucket.some((c) => c > 0) && item.values.some((v) => isFiniteNumber(v)))
     );
 
-  const hasComparisonOverlay =
+  const isTotalView = groupBy === 'total' && trend.series.length === 1;
+  const hasRawComparison =
     compareEnabled &&
     !(trend.metric === 'cost' && pricingUnavailable) &&
     Array.isArray(trend.comparisonValues) &&
     trend.comparisonValues.some((v) => v !== null);
+  // Only overlay total-window comparison baseline in Total view to avoid distorting grouped Y-axes
+  const hasComparisonOverlay = isTotalView && hasRawComparison;
+
+  const summaryStats = useMemo(() => {
+    if (!hasData) return null;
+    const granLabel = t(`usage_analytics.granularity_${trend.granularity}`);
+
+    if (isTotalView) {
+      const s = trend.series[0];
+      if (!s) return null;
+      let peakVal = -Infinity;
+      let peakIdx = -1;
+      let sum = 0;
+      let count = 0;
+      s.values.forEach((v, idx) => {
+        if (!isFiniteNumber(v)) return;
+        sum += v;
+        count += 1;
+        if (v > peakVal) {
+          peakVal = v;
+          peakIdx = idx;
+        }
+      });
+      if (count === 0 || peakIdx < 0) return null;
+      const avg = sum / count;
+      const peakLabel = trend.bucketLabels[peakIdx] ?? '';
+      return {
+        peakIdx,
+        peakVal,
+        avg,
+        text: t('usage_analytics.cube_trend_summary_total', {
+          granularity: granLabel,
+          peak: formatSeriesMetricValue(trend.metric, peakVal, pricingUnavailable),
+          peakLabel,
+          avg: formatSeriesMetricValue(trend.metric, avg, pricingUnavailable),
+        }),
+        compareHint: '',
+      };
+    }
+
+    // Grouped view summary
+    const namedSeries = trend.series.filter((item) => !item.isOther);
+    const compareHint =
+      hasRawComparison && !isTotalView
+        ? t('usage_analytics.cube_trend_summary_compare_total_only')
+        : '';
+
+    if (trend.metric === 'latency') {
+      // Use sample-weighted series mean (totalValue) so sparse buckets never invert slowest/fastest order.
+      const scored = namedSeries
+        .filter((item) => isFiniteNumber(item.totalValue) && item.totalValue > 0)
+        .map((item) => ({ label: item.label, avg: item.totalValue }))
+        .sort((a, b) => b.avg - a.avg);
+      if (scored.length === 0) return null;
+      const slowest = scored[0];
+      const fastest = scored[scored.length - 1];
+      return {
+        peakIdx: -1,
+        peakVal: 0,
+        avg: null as number | null,
+        text: t('usage_analytics.cube_trend_summary_grouped_latency', {
+          granularity: granLabel,
+          slowest: slowest.label,
+          slowestValue: formatDurationMs(slowest.avg),
+          fastest: fastest.label,
+          fastestValue: formatDurationMs(fastest.avg),
+        }),
+        compareHint,
+      };
+    }
+
+    const totalSum = trend.series.reduce(
+      (acc, item) => acc + (isFiniteNumber(item.totalValue) ? item.totalValue : 0),
+      0
+    );
+    const leader = [...namedSeries].sort((a, b) => b.totalValue - a.totalValue)[0];
+    if (!leader || totalSum <= 0) return null;
+    const share = Math.min(100, Math.max(0, (leader.totalValue / totalSum) * 100));
+    return {
+      peakIdx: -1,
+      peakVal: 0,
+      avg: null as number | null,
+      text: t('usage_analytics.cube_trend_summary_grouped', {
+        granularity: granLabel,
+        leader: leader.label,
+        share: share.toFixed(1),
+        count: trend.series.length,
+      }),
+      compareHint,
+    };
+  }, [hasData, hasRawComparison, isTotalView, pricingUnavailable, t, trend]);
+
+  const isStackedGrouped = !isTotalView && trend.metric !== 'latency';
 
   const option = useMemo<CubeTrendOption>(() => {
-    const showArea = trend.series.length === 1 && !trend.series[0].isOther;
-    const lineSeries: LineSeriesOption[] = trend.series.map((seriesItem, idx) => {
-      const color = seriesItem.isOther
-        ? chartTheme.surface.axisLabel
-        : seriesPalette[idx % seriesPalette.length];
-      return {
-        name: seriesItem.label,
-        type: 'line',
-        smooth: 0.25,
-        smoothMonotone: 'x',
-        showSymbol: trend.buckets.length <= 2,
-        symbolSize: 6,
-        connectNulls: false,
-        data: seriesItem.values,
-        lineStyle: {
-          width: seriesItem.isOther ? 1.5 : 2,
-          type: seriesItem.isOther ? 'dotted' : 'solid',
-          color,
-        },
-        itemStyle: { color },
-        ...(showArea
-          ? {
-              areaStyle: {
-                color: {
-                  type: 'linear',
-                  x: 0,
-                  y: 0,
-                  x2: 0,
-                  y2: 1,
-                  colorStops: [
-                    { offset: 0, color: appendHexAlpha(color, '2E') },
-                    { offset: 1, color: appendHexAlpha(color, '03') },
-                  ],
-                },
-              },
-            }
-          : {}),
-      };
-    });
+    const showArea = isTotalView && !trend.series[0]?.isOther;
+    const showPeakMarker =
+      showArea &&
+      trend.buckets.length >= 3 &&
+      summaryStats !== null &&
+      summaryStats.peakIdx >= 0 &&
+      summaryStats.peakVal > 0 &&
+      !(trend.metric === 'cost' && pricingUnavailable);
+
+    const baselineName = t('usage_analytics.previous_window_baseline');
+    const primaryColor = palette.blue;
+
+    // Determine the topmost non-zero stacked bar per bucket so only the cap receives rounded top corners.
+    const topStackIndexByBucket = isStackedGrouped
+      ? trend.buckets.map((_, bucketIdx) => {
+          for (let sIdx = trend.series.length - 1; sIdx >= 0; sIdx -= 1) {
+            const v = trend.series[sIdx]?.values[bucketIdx];
+            if (isFiniteNumber(v) && v > 0) return sIdx;
+          }
+          return -1;
+        })
+      : [];
+
+    const chartSeries: Array<BarSeriesOption | LineSeriesOption> = isStackedGrouped
+      ? trend.series.map((seriesItem, idx): BarSeriesOption => {
+          const color = seriesItem.isOther
+            ? palette.slate
+            : seriesPalette[idx % seriesPalette.length];
+          return {
+            name: seriesItem.label,
+            type: 'bar',
+            stack: 'grouped-total',
+            barMaxWidth: 28,
+            emphasis: { focus: 'series' },
+            itemStyle: {
+              color,
+              borderColor: chartTheme.surface.tooltipBackground,
+              borderWidth: 1,
+            },
+            data: seriesItem.values.map((val, bucketIdx) => {
+              const safeVal = isFiniteNumber(val) && val > 0 ? val : 0;
+              const isCap = topStackIndexByBucket[bucketIdx] === idx && safeVal > 0;
+              return isCap
+                ? {
+                    value: safeVal,
+                    itemStyle: { borderRadius: [4, 4, 0, 0] },
+                  }
+                : safeVal;
+            }),
+          };
+        })
+      : trend.series.map((seriesItem, idx): LineSeriesOption => {
+          const color = seriesItem.isOther
+            ? palette.slate
+            : isTotalView
+              ? primaryColor
+              : seriesPalette[idx % seriesPalette.length];
+          const seriesLabel =
+            isTotalView && hasComparisonOverlay
+              ? t('usage_analytics.cube_trend_current_series')
+              : seriesItem.label;
+
+          const dataPoints = showPeakMarker
+            ? seriesItem.values.map((val, ptIdx) =>
+                ptIdx === summaryStats.peakIdx && isFiniteNumber(val)
+                  ? {
+                      value: val,
+                      symbol: 'circle',
+                      symbolSize: 7,
+                      showSymbol: true,
+                      itemStyle: {
+                        color: chartTheme.surface.tooltipBackground,
+                        borderColor: color,
+                        borderWidth: 2,
+                      },
+                      label: {
+                        show: true,
+                        position: 'top' as const,
+                        distance: 6,
+                        formatter: formatSeriesMetricValue(trend.metric, val, pricingUnavailable),
+                        color: chartTheme.surface.tooltipText,
+                        fontSize: 11,
+                        fontWeight: 600,
+                      },
+                    }
+                  : val
+              )
+            : seriesItem.values;
+
+          const showAvgLine =
+            showArea &&
+            !hasComparisonOverlay &&
+            trend.buckets.length >= 3 &&
+            summaryStats !== null &&
+            isFiniteNumber(summaryStats.avg) &&
+            summaryStats.avg > 0 &&
+            !(trend.metric === 'cost' && pricingUnavailable);
+
+          return {
+            name: seriesLabel,
+            type: 'line',
+            smooth: 0.25,
+            smoothMonotone: 'x',
+            showSymbol: trend.buckets.length <= 2 || showPeakMarker,
+            symbolSize: showPeakMarker ? 0 : 6,
+            connectNulls: false,
+            emphasis: isTotalView ? undefined : { focus: 'series' },
+            data: dataPoints,
+            lineStyle: {
+              width: seriesItem.isOther ? 1.5 : 2,
+              type: seriesItem.isOther ? 'dotted' : 'solid',
+              color,
+            },
+            itemStyle: { color },
+            ...(showArea
+              ? {
+                  areaStyle: {
+                    color: {
+                      type: 'linear',
+                      x: 0,
+                      y: 0,
+                      x2: 0,
+                      y2: 1,
+                      colorStops: [
+                        { offset: 0, color: hexToRgba(color, 0.16) },
+                        { offset: 1, color: hexToRgba(color, 0.01) },
+                      ],
+                    },
+                  },
+                }
+              : {}),
+            ...(showAvgLine && summaryStats.avg !== null
+              ? {
+                  markLine: {
+                    silent: true,
+                    symbol: ['none', 'none'],
+                    label: {
+                      show: true,
+                      position: 'insideEndTop',
+                      formatter: t('usage_analytics.cube_trend_avg_line', {
+                        value: formatSeriesMetricValue(
+                          trend.metric,
+                          summaryStats.avg,
+                          pricingUnavailable
+                        ),
+                      }),
+                      fontSize: 11,
+                      color: chartTheme.surface.axisLabel,
+                    },
+                    lineStyle: {
+                      type: 'dashed',
+                      width: 1,
+                      color: hexToRgba(color, 0.45),
+                    },
+                    data: [{ yAxis: summaryStats.avg }],
+                  },
+                }
+              : {}),
+          };
+        });
 
     if (hasComparisonOverlay && trend.comparisonValues) {
-      lineSeries.push({
-        name: t('usage_analytics.previous_window_baseline'),
+      chartSeries.push({
+        name: baselineName,
         type: 'line',
         smooth: 0.25,
         smoothMonotone: 'x',
@@ -166,7 +391,7 @@ export function CubeTrendChart({
         connectNulls: false,
         data: trend.comparisonValues,
         lineStyle: {
-          width: 2,
+          width: 1.75,
           type: 'dashed',
           color: chartTheme.surface.axisLabel,
         },
@@ -174,19 +399,26 @@ export function CubeTrendChart({
       });
     }
 
+    const showLegend = chartSeries.length > 1;
+
     return {
-      animationDuration: 260,
+      animationDuration: 240,
       grid: {
-        top: showLegend && lineSeries.length > 1 ? 40 : 18,
-        right: 28,
-        bottom: 24,
-        left: 12,
+        top: showLegend ? 40 : 26,
+        right: 20,
+        bottom: 22,
+        left: 10,
         containLabel: true,
       },
       legend: {
-        show: showLegend && lineSeries.length > 1,
+        show: showLegend,
         top: 0,
+        left: 0,
         type: 'scroll',
+        icon: 'roundRect',
+        itemWidth: isStackedGrouped ? 10 : 12,
+        itemHeight: isStackedGrouped ? 8 : 3,
+        itemGap: 14,
         textStyle: {
           color: chartTheme.surface.axisLabel,
           fontSize: 12,
@@ -195,38 +427,117 @@ export function CubeTrendChart({
       tooltip: {
         ...getTooltipOption(chartTheme),
         trigger: 'axis',
-        axisPointer: {
-          type: 'line',
-          lineStyle: { color: chartTheme.surface.axisPointer },
-        },
+        axisPointer: isStackedGrouped
+          ? { type: 'shadow' }
+          : {
+              type: 'line',
+              lineStyle: { color: chartTheme.surface.axisPointer },
+            },
         formatter: (params: unknown) => {
           const list = Array.isArray(params) ? params : params ? [params] : [];
           if (list.length === 0) return '';
-          const first = list[0] as { axisValueLabel?: string };
-          const rows = list
-            .map((raw) => {
-              const item = raw as { seriesName?: string; value?: number | null };
-              const val = typeof item.value === 'number' ? item.value : null;
+          const first = list[0] as { axisValueLabel?: string; dataIndex?: number };
+          const dataIndex = typeof first.dataIndex === 'number' ? first.dataIndex : -1;
+          const entries = list.map((raw) => {
+            const item = raw as {
+              seriesName?: string;
+              seriesIndex?: number;
+              value?: number | { value?: number } | null;
+              color?: string;
+            };
+            const rawVal =
+              item.value && typeof item.value === 'object' ? item.value.value : item.value;
+            const val = isFiniteNumber(rawVal) ? rawVal : null;
+            const sIdx = typeof item.seriesIndex === 'number' ? item.seriesIndex : -1;
+            const sampleCount =
+              trend.metric === 'latency' &&
+              sIdx >= 0 &&
+              dataIndex >= 0 &&
+              item.seriesName !== baselineName
+                ? (trend.series[sIdx]?.latencySamplesByBucket?.[dataIndex] ?? null)
+                : null;
+            return {
+              name: item.seriesName ?? '',
+              value: val,
+              color: typeof item.color === 'string' ? item.color : chartTheme.surface.axisLabel,
+              isBaseline: item.seriesName === baselineName,
+              sampleCount,
+            };
+          });
+          if (!isTotalView) {
+            entries.sort((a, b) => {
+              if (a.isBaseline !== b.isBaseline) return a.isBaseline ? 1 : -1;
+              return (b.value ?? -Infinity) - (a.value ?? -Infinity);
+            });
+          }
+          const bucketTotal = isStackedGrouped
+            ? entries.reduce(
+                (acc, entry) =>
+                  !entry.isBaseline && entry.value !== null && entry.value > 0
+                    ? acc + entry.value
+                    : acc,
+                0
+              )
+            : 0;
+          const visibleEntries = isStackedGrouped
+            ? entries.filter((entry) => entry.isBaseline || (entry.value !== null && entry.value > 0))
+            : entries;
+          const effectiveEntries = visibleEntries.length > 0 ? visibleEntries : entries;
+
+          const rows = effectiveEntries
+            .map((entry) => {
+              const dot = `<span style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${escapeHtml(entry.color)};margin-right:6px;vertical-align:middle"></span>`;
+              const baseVal = formatSeriesMetricValue(
+                trend.metric,
+                entry.value,
+                pricingUnavailable
+              );
+              let rightText = baseVal;
+              if (isStackedGrouped && !entry.isBaseline && bucketTotal > 0 && entry.value !== null) {
+                const sharePct = ((entry.value / bucketTotal) * 100).toFixed(1);
+                rightText = `${baseVal} (${sharePct}%)`;
+              } else if (
+                trend.metric === 'latency' &&
+                entry.sampleCount !== null &&
+                entry.sampleCount > 0
+              ) {
+                const sampleNote =
+                  entry.sampleCount < 5
+                    ? t('usage_analytics.cube_trend_low_sample', { count: entry.sampleCount })
+                    : t('usage_analytics.cube_trend_sample_count', { count: entry.sampleCount });
+                rightText = `${baseVal} · ${sampleNote}`;
+              }
               return tooltipRowHtml(
                 chartTheme,
-                escapeHtml(item.seriesName ?? ''),
-                escapeHtml(formatSeriesMetricValue(trend.metric, val, pricingUnavailable))
+                `${dot}${escapeHtml(entry.name)}`,
+                escapeHtml(rightText)
               );
             })
             .join('');
-          return tooltipHtml(chartTheme, rows, escapeHtml(first.axisValueLabel ?? ''));
+
+          const totalRow =
+            isStackedGrouped && bucketTotal > 0
+              ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid ${escapeHtml(chartTheme.surface.tooltipBorder)}">${tooltipRowHtml(
+                  chartTheme,
+                  escapeHtml(t('usage_analytics.cube_trend_bucket_total')),
+                  escapeHtml(formatSeriesMetricValue(trend.metric, bucketTotal, pricingUnavailable))
+                )}</div>`
+              : '';
+
+          return tooltipHtml(chartTheme, `${rows}${totalRow}`, escapeHtml(first.axisValueLabel ?? ''));
         },
       },
       xAxis: {
         type: 'category',
-        boundaryGap: false,
+        boundaryGap: isStackedGrouped,
         data: trend.bucketLabels,
         axisLine: { lineStyle: { color: chartTheme.surface.axisLine } },
-        axisLabel: { color: chartTheme.surface.axisLabel, fontSize: 11 },
+        axisTick: { show: false },
+        axisLabel: { color: chartTheme.surface.axisLabel, fontSize: 11, margin: 10 },
       },
       yAxis: {
         type: 'value',
-        splitLine: { lineStyle: { color: chartTheme.surface.splitLine } },
+        splitLine: { lineStyle: { color: chartTheme.surface.splitLine, type: 'dashed' } },
         axisLabel: {
           color: chartTheme.surface.axisLabel,
           fontSize: 11,
@@ -234,39 +545,45 @@ export function CubeTrendChart({
             if (trend.metric === 'cost') {
               return pricingUnavailable ? UNAVAILABLE_COST_DISPLAY : formatUsd(val);
             }
-            if (trend.metric === 'latency') return `${Math.round(val)}ms`;
+            if (trend.metric === 'latency') return formatDurationMs(val);
             return formatCompactNumber(val);
           },
         },
       },
-      series: lineSeries,
+      series: chartSeries,
     };
-  }, [chartTheme, hasComparisonOverlay, pricingUnavailable, seriesPalette, showLegend, t, trend]);
+  }, [
+    chartTheme,
+    hasComparisonOverlay,
+    isStackedGrouped,
+    isTotalView,
+    palette.blue,
+    palette.slate,
+    pricingUnavailable,
+    seriesPalette,
+    summaryStats,
+    t,
+    trend,
+  ]);
 
   const resolvedTitle =
-    title ?? t(`usage_analytics.cube_trend_title_${trend.metric}`);
-  const resolvedSubtitle =
-    subtitle ??
-    t('usage_analytics.cube_trend_granularity_hint', {
-      granularity: t(`usage_analytics.granularity_${trend.granularity}`),
-    });
+    title ??
+    (trend.metric === 'tokens' && tokenScope === 'net'
+      ? t('usage_analytics.cube_trend_title_net_tokens')
+      : t(`usage_analytics.cube_trend_title_${trend.metric}`));
 
   return (
-    <section className={styles.panelCard} data-testid="cube-trend-card">
+    <section
+      className={[styles.panelCard, styles.insightsPanelCard].join(' ')}
+      data-testid={testId}
+    >
       <div className={styles.panelHeader}>
         <div className={styles.panelTitleGroup}>
-          <h2 className={styles.panelTitle}>
-            <span
-              className={styles.metricDot}
-              style={{ '--metric-color': metricColor } as CSSProperties}
-              aria-hidden="true"
-            />
-            {resolvedTitle}
-          </h2>
-          <p className={styles.panelSubtitle}>{resolvedSubtitle}</p>
+          <h2 className={styles.panelTitle}>{resolvedTitle}</h2>
+          {subtitle ? <p className={styles.panelSubtitle}>{subtitle}</p> : null}
         </div>
-        <div className={styles.panelActions}>
-          {showGroupBySelector && onGroupByChange ? (
+        {showGroupBySelector && onGroupByChange ? (
+          <div className={styles.panelActions}>
             <SegmentedTabs
               ariaLabel={t('usage_analytics.group_by_aria_label')}
               items={groupByItems}
@@ -277,29 +594,25 @@ export function CubeTrendChart({
               size="sm"
               responsiveFullWidth={false}
             />
-          ) : null}
-          {trend.series.length > 1 || (compareEnabled && hasComparisonOverlay) ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              aria-pressed={showLegend}
-              onClick={() => setShowLegend((prev) => !prev)}
-            >
-              {showLegend
-                ? t('usage_analytics.hide_legend')
-                : t('usage_analytics.show_legend')}
-            </Button>
+          </div>
+        ) : null}
+      </div>
+
+      {summaryStats ? (
+        <div className={styles.cubeTrendSummaryBar} data-testid="cube-trend-summary">
+          <span className={styles.cubeTrendSummaryText}>{summaryStats.text}</span>
+          {summaryStats.compareHint ? (
+            <span className={styles.cubeTrendSummaryHint}>{summaryStats.compareHint}</span>
           ) : null}
         </div>
-      </div>
+      ) : null}
 
       {hasData ? (
         <div className={styles.chartWrap}>
           <EChartsView
             option={option}
             ariaLabel={resolvedTitle}
-            style={{ width: '100%', height: '320px' }}
+            style={{ width: '100%', height: '300px' }}
           />
         </div>
       ) : (

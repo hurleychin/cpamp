@@ -148,19 +148,21 @@ export function SankeyFlowChart({
   );
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const [containerWidth, setContainerWidth] = useState<number>(DEFAULT_SVG_WIDTH);
+  const [svgWidth, setSvgWidth] = useState<number>(DEFAULT_SVG_WIDTH);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [hoveredLinkId, setHoveredLinkId] = useState<string | null>(null);
   const [tooltipCoords, setTooltipCoords] = useState<TooltipCoords | null>(null);
+  const hasFlow = flow.nodes.length > 0 && flow.links.length > 0;
 
   useEffect(() => {
+    if (!hasFlow) return;
     const el = wrapRef.current;
     if (!el) return;
 
     const updateWidth = (nextWidth: number) => {
       if (!Number.isFinite(nextWidth) || nextWidth <= 0) return;
       const quantized = Math.max(MIN_SVG_WIDTH, Math.round(nextWidth));
-      setContainerWidth((prev) => (Math.abs(prev - quantized) >= 2 ? quantized : prev));
+      setSvgWidth((prev) => (Math.abs(prev - quantized) >= 2 ? quantized : prev));
     };
 
     const initialRect = el.getBoundingClientRect();
@@ -176,9 +178,20 @@ export function SankeyFlowChart({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [hasFlow]);
 
-  const svgWidth = Math.max(MIN_SVG_WIDTH, containerWidth);
+  useEffect(() => {
+    if ((hoveredNodeId === null && hoveredLinkId === null) || typeof window === 'undefined') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setHoveredNodeId(null);
+        setHoveredLinkId(null);
+        setTooltipCoords(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hoveredLinkId, hoveredNodeId]);
 
   const layout = useMemo(() => {
     const columns: [SankeyFlowNode[], SankeyFlowNode[], SankeyFlowNode[]] = [[], [], []];
@@ -189,9 +202,8 @@ export function SankeyFlowChart({
     const maxNodesInCol = Math.max(columns[0].length, columns[1].length, columns[2].length, 1);
     const svgHeight = maxNodesInCol <= 5 ? 304 : maxNodesInCol <= 7 ? 328 : 348;
 
-    const rightLabelSpace = Math.min(184, Math.max(138, Math.round(svgWidth * 0.145)));
     const col0X = LEFT_PAD;
-    const col2X = Math.max(col0X + 360, svgWidth - rightLabelSpace - NODE_WIDTH);
+    const col2X = Math.max(col0X + 360, svgWidth - LEFT_PAD - NODE_WIDTH);
     const col1X = Math.round((col0X + col2X) / 2);
     const colX = [col0X, col1X, col2X] as const;
 
@@ -199,9 +211,8 @@ export function SankeyFlowChart({
     const colMaxChars: [number, number, number] = [
       Math.max(20, Math.min(26, Math.floor((spanWidth * 0.48) / 7))),
       Math.max(20, Math.min(26, Math.floor((spanWidth * 0.48) / 7))),
-      Math.max(16, Math.min(24, Math.floor((rightLabelSpace - LABEL_OFFSET_X - 4) / 7))),
+      Math.max(20, Math.min(26, Math.floor((spanWidth * 0.48) / 7))),
     ];
-
     const usableHeight = svgHeight - TOP_PAD - BOTTOM_PAD;
     const positionedNodes: PositionedNode[] = [];
     const nodeById = new Map<string, PositionedNode>();
@@ -447,9 +458,12 @@ export function SankeyFlowChart({
 
   if (flow.nodes.length === 0 || flow.links.length === 0) {
     return (
-      <section className={`${styles.panelCard} ${styles.sankeyCard}`} data-testid="sankey-flow-card">
+      <section
+        className={`${styles.panelCard} ${styles.insightsPanelCard} ${styles.sankeyCard}`}
+        data-testid="sankey-flow-card"
+      >
         <div className={`${styles.panelHeader} ${styles.sankeyHeader}`}>
-          <div className={styles.panelTitleGroup}>
+          <div className={styles.sankeyTitleRow}>
             <h2 className={styles.panelTitle}>{t('usage_analytics.sankey_title')}</h2>
           </div>
           <span className={styles.sankeyMetricTag}>{metricBadgeLabel}</span>
@@ -467,14 +481,26 @@ export function SankeyFlowChart({
   const tooltipNearTop = tooltipCoords ? tooltipCoords.y < 92 : false;
 
   return (
-    <section className={`${styles.panelCard} ${styles.sankeyCard}`} data-testid="sankey-flow-card">
+    <section
+      className={`${styles.panelCard} ${styles.insightsPanelCard} ${styles.sankeyCard}`}
+      data-testid="sankey-flow-card"
+    >
       <div className={`${styles.panelHeader} ${styles.sankeyHeader}`}>
-        <div className={styles.panelTitleGroup}>
+        <div className={styles.sankeyTitleRow}>
           <h2 className={styles.panelTitle}>{t('usage_analytics.sankey_title')}</h2>
+          {topMobileSummary ? (
+            <span className={styles.sankeyTopRoute} title={topMobileSummary}>
+              {topMobileSummary}
+            </span>
+          ) : null}
         </div>
-        <span className={styles.sankeyMetricTag}>{metricBadgeLabel}</span>
+        <div className={styles.sankeyHeaderRight}>
+          <span className={styles.sankeyHeaderHint}>
+            {t('usage_analytics.sankey_subtitle')}
+          </span>
+          <span className={styles.sankeyMetricTag}>{metricBadgeLabel}</span>
+        </div>
       </div>
-
       <div
         ref={wrapRef}
         className={styles.sankeySvgWrap}
@@ -512,26 +538,48 @@ export function SankeyFlowChart({
           <text x={layout.colX[1]} y={13} className={styles.sankeyColumnTitle} textAnchor="start">
             {t('usage_analytics.sankey_col_model')}
           </text>
-          <text x={layout.colX[2]} y={13} className={styles.sankeyColumnTitle} textAnchor="start">
+          <text
+            x={layout.colX[2] + NODE_WIDTH}
+            y={13}
+            className={styles.sankeyColumnTitle}
+            textAnchor="end"
+          >
             {t('usage_analytics.sankey_col_provider')}
           </text>
 
           <g>
             {layout.positionedLinks.map((link) => {
+              const sourceNode = layout.nodeById.get(link.sourceId);
+              const targetNode = layout.nodeById.get(link.targetId);
+              const isFilterDimmed = Boolean(
+                (activeFilters.model !== 'all' &&
+                  ((sourceNode?.dimension === 'model' &&
+                    sourceNode.filterValue !== activeFilters.model) ||
+                    (targetNode?.dimension === 'model' &&
+                      targetNode.filterValue !== activeFilters.model))) ||
+                  (activeFilters.provider !== 'all' &&
+                    ((sourceNode?.dimension === 'provider' &&
+                      sourceNode.filterValue.toLowerCase() !==
+                        activeFilters.provider.toLowerCase()) ||
+                      (targetNode?.dimension === 'provider' &&
+                        targetNode.filterValue.toLowerCase() !==
+                          activeFilters.provider.toLowerCase())))
+              );
               const isHighlighted =
                 hoveredLinkId === link.id ||
                 (hoveredNodeId !== null &&
                   (link.sourceId === hoveredNodeId || link.targetId === hoveredNodeId));
               const isDimmed =
-                (hoveredNodeId !== null || hoveredLinkId !== null) && !isHighlighted;
-              const baseOpacity = link.involvesOther ? 0.14 : 0.21;
+                ((hoveredNodeId !== null || hoveredLinkId !== null) && !isHighlighted) ||
+                (hoveredNodeId === null && hoveredLinkId === null && isFilterDimmed);
+              const baseOpacity = link.involvesOther ? 0.16 : 0.28;
               return (
                 <path
                   key={link.id}
                   d={link.path}
                   fill={`url(#${link.gradientId})`}
                   className={styles.sankeyLink}
-                  fillOpacity={isHighlighted ? 0.56 : isDimmed ? 0.05 : baseOpacity}
+                  fillOpacity={isHighlighted ? 0.62 : isDimmed ? 0.06 : baseOpacity}
                   onMouseEnter={(event) => {
                     setHoveredLinkId(link.id);
                     setHoveredNodeId(null);
@@ -539,6 +587,16 @@ export function SankeyFlowChart({
                   }}
                   onMouseMove={updatePointerCoords}
                   onMouseLeave={() => setHoveredLinkId(null)}
+                  onClick={(event) => {
+                    if (hoveredLinkId === link.id) {
+                      setHoveredLinkId(null);
+                      setTooltipCoords(null);
+                    } else {
+                      setHoveredLinkId(link.id);
+                      setHoveredNodeId(null);
+                      updatePointerCoords(event);
+                    }
+                  }}
                 >
                   <title>
                     {`${link.sourceDisplayLabel} → ${link.targetDisplayLabel}: ${formatFlowMetric(
@@ -556,13 +614,26 @@ export function SankeyFlowChart({
             {layout.positionedNodes.map((node) => {
               const clickable = !node.isOther && Boolean(node.filterValue);
               const isActive = isNodeActiveFilter(node);
+              const isFilterDimmed =
+                (node.dimension === 'model' &&
+                  activeFilters.model !== 'all' &&
+                  node.filterValue !== activeFilters.model) ||
+                (node.dimension === 'provider' &&
+                  activeFilters.provider !== 'all' &&
+                  node.filterValue.toLowerCase() !== activeFilters.provider.toLowerCase()) ||
+                (node.dimension === 'apiKey' &&
+                  activeFilters.apiKeyHash !== 'all' &&
+                  node.filterValue.toLowerCase() !== activeFilters.apiKeyHash.toLowerCase());
               const isDimmed =
-                connectedNodeIds !== null && !connectedNodeIds.has(node.id);
-              const labelX = node.x + node.width + LABEL_OFFSET_X;
+                (connectedNodeIds !== null && !connectedNodeIds.has(node.id)) ||
+                (connectedNodeIds === null && isFilterDimmed);
+              const isRightColumn = node.column === 2;
+              const labelX = isRightColumn
+                ? node.x - LABEL_OFFSET_X
+                : node.x + node.width + LABEL_OFFSET_X;
               const labelY = node.y + node.height / 2;
               const radius = Math.min(2.5, node.height / 2);
               const maxChars = layout.colMaxChars[node.column];
-
               return (
                 <g
                   key={node.id}
@@ -614,7 +685,7 @@ export function SankeyFlowChart({
                     x={labelX}
                     y={labelY}
                     dy="0.35em"
-                    textAnchor="start"
+                    textAnchor={isRightColumn ? 'end' : 'start'}
                     className={
                       node.isOther
                         ? `${styles.sankeyNodeLabel} ${styles.sankeyNodeLabelMuted}`

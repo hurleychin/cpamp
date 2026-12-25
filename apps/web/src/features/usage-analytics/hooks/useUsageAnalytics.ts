@@ -197,9 +197,9 @@ export interface UseUsageAnalyticsReturn {
   trendSeries: CubeTrendResult;
   latencyTrendSeries: CubeTrendResult;
   rankings: CubeEntityRankings;
+  workbenchRankings?: CubeEntityRankings;
   keyModelComposition: KeyModelCompositionResult;
   sankeyFlow: SankeyFlowResult;
-  facetOptions: CubeFacetOptions;
   clientsData: AnalyticsClientsResponse | null;
   telemetryData: AnalyticsTelemetryResponse | null;
   summary: UsageSummaryMetrics;
@@ -219,6 +219,7 @@ export interface UseUsageAnalyticsReturn {
   selectHeatmapCell: (cell: UsageHeatmapCellSelection | null) => void;
   heatmapDetail: UsageHeatmapCellDetail | null;
   heatmapHighlights: UsageHeatmapHighlights;
+  facetOptions: CubeFacetOptions;
   filterOptions?: MonitoringAnalyticsFilterOptions;
 }
 
@@ -886,9 +887,16 @@ export function useUsageAnalytics(
         filteredCubeRows,
         cubeData?.pricing,
         cubeData?.comparison,
-        isCubeDimensionFiltered
+        isCubeDimensionFiltered,
+        displayState.anatomyScope
       ),
-    [cubeData?.comparison, cubeData?.pricing, filteredCubeRows, isCubeDimensionFiltered]
+    [
+      cubeData?.comparison,
+      cubeData?.pricing,
+      displayState.anatomyScope,
+      filteredCubeRows,
+      isCubeDimensionFiltered,
+    ]
   );
 
   const cubeSettled = Boolean(cubeData && !cubeQuery.loading && !cubeQuery.dataStale);
@@ -909,6 +917,9 @@ export function useUsageAnalytics(
           (cubeData.comparison.pricing?.priced_requests ?? 0) === 0))
   );
 
+  const trendComparisonDisabledForNetTokens =
+    effectiveMetric === 'tokens' && displayState.anatomyScope === 'net';
+
   const trendSeries = useMemo(
     () =>
       computeTrendSeries(
@@ -918,7 +929,8 @@ export function useUsageAnalytics(
         displayState.groupBy,
         6,
         displayState.compare &&
-          !(effectiveMetric === 'cost' && trendComparisonPricingUnavailable)
+          !(effectiveMetric === 'cost' && trendComparisonPricingUnavailable) &&
+          !trendComparisonDisabledForNetTokens
           ? cubeData?.comparison?.series
           : null,
         {
@@ -931,6 +943,7 @@ export function useUsageAnalytics(
           credentialDisplayContext,
           totalLabel,
           otherLabel,
+          tokenScope: displayState.anatomyScope,
         }
       ),
     [
@@ -945,6 +958,7 @@ export function useUsageAnalytics(
       cubeData?.window.granularity,
       cubeData?.window.to_ms,
       cubeData?.window.timezone,
+      displayState.anatomyScope,
       displayState.compare,
       displayState.groupBy,
       effectiveMetric,
@@ -953,6 +967,7 @@ export function useUsageAnalytics(
       otherLabel,
       resolvedGranularity,
       totalLabel,
+      trendComparisonDisabledForNetTokens,
       trendComparisonPricingUnavailable,
     ]
   );
@@ -1006,27 +1021,150 @@ export function useUsageAnalytics(
         filteredCubeRows,
         cubeData?.dims ?? EMPTY_CUBE_DIMS,
         apiKeyDisplayMap,
-        credentialDisplayContext
+        credentialDisplayContext,
+        displayState.anatomyScope
       ),
-    [apiKeyDisplayMap, credentialDisplayContext, cubeData?.dims, filteredCubeRows]
+    [
+      apiKeyDisplayMap,
+      credentialDisplayContext,
+      cubeData?.dims,
+      displayState.anatomyScope,
+      filteredCubeRows,
+    ]
   );
+
+  // Non-collapsing dimension candidates for the workbench & Sankey:
+  // each cube dimension excludes ONLY its own filter so operators can compare
+  // and switch directly between siblings while Overview & Trend remain strictly narrowed.
+  const modelCandidateRows = useMemo(
+    () =>
+      !canFetchAnalytics
+        ? []
+        : activeCubeFilters.model === 'all'
+          ? filteredCubeRows
+          : filterCubeRows(
+              cubeData,
+              { ...activeCubeFilters, model: 'all' },
+              apiKeyDisplayMap,
+              credentialDisplayContext
+            ),
+    [activeCubeFilters, apiKeyDisplayMap, canFetchAnalytics, credentialDisplayContext, cubeData, filteredCubeRows]
+  );
+
+  const providerCandidateRows = useMemo(
+    () =>
+      !canFetchAnalytics
+        ? []
+        : activeCubeFilters.provider === 'all'
+          ? filteredCubeRows
+          : filterCubeRows(
+              cubeData,
+              { ...activeCubeFilters, provider: 'all' },
+              apiKeyDisplayMap,
+              credentialDisplayContext
+            ),
+    [activeCubeFilters, apiKeyDisplayMap, canFetchAnalytics, credentialDisplayContext, cubeData, filteredCubeRows]
+  );
+
+  const credentialCandidateRows = useMemo(
+    () =>
+      !canFetchAnalytics
+        ? []
+        : activeCubeFilters.credential === 'all'
+          ? filteredCubeRows
+          : filterCubeRows(
+              cubeData,
+              { ...activeCubeFilters, credential: 'all' },
+              apiKeyDisplayMap,
+              credentialDisplayContext
+            ),
+    [activeCubeFilters, apiKeyDisplayMap, canFetchAnalytics, credentialDisplayContext, cubeData, filteredCubeRows]
+  );
+
+  const sankeyCandidateRows = useMemo(
+    () =>
+      !canFetchAnalytics
+        ? []
+        : activeCubeFilters.model === 'all' && activeCubeFilters.provider === 'all'
+          ? filteredCubeRows
+          : filterCubeRows(
+              cubeData,
+              { ...activeCubeFilters, model: 'all', provider: 'all' },
+              apiKeyDisplayMap,
+              credentialDisplayContext
+            ),
+    [activeCubeFilters, apiKeyDisplayMap, canFetchAnalytics, credentialDisplayContext, cubeData, filteredCubeRows]
+  );
+
+  const workbenchRankings = useMemo<CubeEntityRankings>(() => {
+    const dims = cubeData?.dims ?? EMPTY_CUBE_DIMS;
+    const models =
+      modelCandidateRows === filteredCubeRows
+        ? rankings.models
+        : computeEntityRankings(
+            modelCandidateRows,
+            dims,
+            apiKeyDisplayMap,
+            credentialDisplayContext,
+            displayState.anatomyScope
+          ).models;
+    const providers =
+      providerCandidateRows === filteredCubeRows
+        ? rankings.providers
+        : computeEntityRankings(
+            providerCandidateRows,
+            dims,
+            apiKeyDisplayMap,
+            credentialDisplayContext,
+            displayState.anatomyScope
+          ).providers;
+    const credentials =
+      credentialCandidateRows === filteredCubeRows
+        ? rankings.credentials
+        : computeEntityRankings(
+            credentialCandidateRows,
+            dims,
+            apiKeyDisplayMap,
+            credentialDisplayContext,
+            displayState.anatomyScope
+          ).credentials;
+    return {
+      hasPricedCalls: rankings.hasPricedCalls,
+      models,
+      providers,
+      credentials,
+      apiKeys: rankings.apiKeys,
+    };
+  }, [
+    apiKeyDisplayMap,
+    credentialCandidateRows,
+    credentialDisplayContext,
+    cubeData?.dims,
+    displayState.anatomyScope,
+    filteredCubeRows,
+    modelCandidateRows,
+    providerCandidateRows,
+    rankings,
+  ]);
 
   const keyModelComposition = useMemo(
     () =>
       computeKeyModelComposition(
-        filteredCubeRows,
+        modelCandidateRows,
         cubeData?.dims ?? EMPTY_CUBE_DIMS,
         8,
         6,
         apiKeyDisplayMap,
         otherLabel,
-        headlineMetrics.pricingUnavailable
+        headlineMetrics.pricingUnavailable,
+        displayState.anatomyScope
       ),
     [
       apiKeyDisplayMap,
       cubeData?.dims,
-      filteredCubeRows,
+      displayState.anatomyScope,
       headlineMetrics.pricingUnavailable,
+      modelCandidateRows,
       otherLabel,
     ]
   );
@@ -1034,16 +1172,23 @@ export function useUsageAnalytics(
   const sankeyFlow = useMemo(
     () =>
       computeSankeyFlow(
-        filteredCubeRows,
+        sankeyCandidateRows,
         cubeData?.dims ?? EMPTY_CUBE_DIMS,
         effectiveMetric,
         8,
         apiKeyDisplayMap,
-        otherLabel
+        otherLabel,
+        displayState.anatomyScope
       ),
-    [apiKeyDisplayMap, cubeData?.dims, effectiveMetric, filteredCubeRows, otherLabel]
+    [
+      apiKeyDisplayMap,
+      cubeData?.dims,
+      displayState.anatomyScope,
+      effectiveMetric,
+      otherLabel,
+      sankeyCandidateRows,
+    ]
   );
-
   const facetOptions = useMemo(
     () => extractFacetOptions(cubeData, apiKeyDisplayMap, credentialDisplayContext),
     [apiKeyDisplayMap, credentialDisplayContext, cubeData]
@@ -1419,12 +1564,12 @@ export function useUsageAnalytics(
     trendSeries,
     latencyTrendSeries,
     rankings,
+    workbenchRankings,
     keyModelComposition,
     sankeyFlow,
-    facetOptions,
-    summary,
     clientsData,
     telemetryData,
+    summary,
     heatmap: heatmapPoints,
     heatmapLoaded: Boolean(heatmapResponseData),
     heatmapFirstStoredMs,
@@ -1441,6 +1586,7 @@ export function useUsageAnalytics(
     selectHeatmapCell,
     heatmapDetail,
     heatmapHighlights,
+    facetOptions,
     filterOptions: heatmapResponseData?.filter_options,
   };
 }

@@ -17,6 +17,7 @@ import type {
   UsageAnalyticsRangeBounds,
   UsageCredentialDisplayContext,
 } from '../model/types';
+import { AnalyticsEntityIcon } from './AnalyticsEntityIcon';
 import styles from '../UsageAnalyticsPage.module.scss';
 import panelStyles from './PerformancePanels.module.scss';
 export interface SubstitutionPairsPanelProps {
@@ -220,11 +221,27 @@ export function SubstitutionPairsPanel({
                       <td>
                         <div className={panelStyles.subPairCell}>
                           <span className={panelStyles.subPairMain}>
-                            <span>{pair.requested_model || UNAVAILABLE_COST_DISPLAY}</span>
+                            <span className={panelStyles.subPairModelChip}>
+                              <AnalyticsEntityIcon
+                                candidates={[pair.requested_model]}
+                                kind="model"
+                                size={14}
+                                className={panelStyles.entityBrandIcon}
+                              />
+                              <span>{pair.requested_model || UNAVAILABLE_COST_DISPLAY}</span>
+                            </span>
                             <span className={panelStyles.subPairArrow} aria-hidden="true">
                               →
                             </span>
-                            <span>{pair.response_model || UNAVAILABLE_COST_DISPLAY}</span>
+                            <span className={panelStyles.subPairModelChip}>
+                              <AnalyticsEntityIcon
+                                candidates={[pair.response_model]}
+                                kind="model"
+                                size={14}
+                                className={panelStyles.entityBrandIcon}
+                              />
+                              <span>{pair.response_model || UNAVAILABLE_COST_DISPLAY}</span>
+                            </span>
                           </span>
                           {showExpectedSubline ? (
                             <span className={panelStyles.subPairExpected}>

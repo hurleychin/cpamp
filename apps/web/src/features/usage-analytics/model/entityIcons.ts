@@ -1,0 +1,268 @@
+import iconAistudioDark from '@/assets/icons/aistudio-dark.svg';
+import iconAistudio from '@/assets/icons/aistudio.svg';
+import iconAnthropicDark from '@/assets/icons/anthropic-dark.svg';
+import iconAnthropic from '@/assets/icons/anthropic.svg';
+import iconAntigravity from '@/assets/icons/antigravity.svg';
+import iconAzure from '@/assets/icons/azure.svg';
+import iconBaichuan from '@/assets/icons/baichuan.svg';
+import iconBaidu from '@/assets/icons/baidu.svg';
+import iconBedrock from '@/assets/icons/bedrock.svg';
+import iconCerebras from '@/assets/icons/cerebras.svg';
+import iconCherryStudio from '@/assets/icons/cherry-studio.svg';
+import iconClaude from '@/assets/icons/claude.svg';
+import iconClineDark from '@/assets/icons/cline-dark.svg';
+import iconCline from '@/assets/icons/cline.svg';
+import iconCloudflare from '@/assets/icons/cloudflare.svg';
+import iconCodex from '@/assets/icons/codex.svg';
+import iconCohere from '@/assets/icons/cohere.svg';
+import iconCopilotDark from '@/assets/icons/copilot-dark.svg';
+import iconCopilot from '@/assets/icons/copilot.svg';
+import iconCozeDark from '@/assets/icons/coze-dark.svg';
+import iconCoze from '@/assets/icons/coze.svg';
+import iconCursorDark from '@/assets/icons/cursor-dark.svg';
+import iconCursor from '@/assets/icons/cursor.svg';
+import iconDeepinfra from '@/assets/icons/deepinfra.svg';
+import iconDeepseek from '@/assets/icons/deepseek.svg';
+import iconDevinDark from '@/assets/icons/devin-dark.svg';
+import iconDevin from '@/assets/icons/devin.svg';
+import iconDoubao from '@/assets/icons/doubao.svg';
+import iconFireworks from '@/assets/icons/fireworks.svg';
+import iconGemini from '@/assets/icons/gemini.svg';
+import iconGithubDark from '@/assets/icons/github-dark.svg';
+import iconGithub from '@/assets/icons/github.svg';
+import iconGlm from '@/assets/icons/glm.svg';
+import iconGrokDark from '@/assets/icons/grok-dark.svg';
+import iconGrok from '@/assets/icons/grok.svg';
+import iconGroqDark from '@/assets/icons/groq-dark.svg';
+import iconGroq from '@/assets/icons/groq.svg';
+import iconHuggingface from '@/assets/icons/huggingface.svg';
+import iconHunyuan from '@/assets/icons/hunyuan.svg';
+import iconIflow from '@/assets/icons/iflow.svg';
+import iconInternlm from '@/assets/icons/internlm.svg';
+import iconKimiDark from '@/assets/icons/kimi-dark.svg';
+import iconKimiLight from '@/assets/icons/kimi-light.svg';
+import iconKiroDark from '@/assets/icons/kiro-dark.svg';
+import iconKiro from '@/assets/icons/kiro.svg';
+import iconLmstudioDark from '@/assets/icons/lmstudio-dark.svg';
+import iconLmstudio from '@/assets/icons/lmstudio.svg';
+import iconMeta from '@/assets/icons/meta.svg';
+import iconMinimax from '@/assets/icons/minimax.svg';
+import iconMistral from '@/assets/icons/mistral.svg';
+import iconModelscope from '@/assets/icons/modelscope.svg';
+import iconNovita from '@/assets/icons/novita.svg';
+import iconNvidia from '@/assets/icons/nvidia.svg';
+import iconOllamaDark from '@/assets/icons/ollama-dark.svg';
+import iconOllama from '@/assets/icons/ollama.svg';
+import iconOpenaiDark from '@/assets/icons/openai-dark.svg';
+import iconOpenaiLight from '@/assets/icons/openai-light.svg';
+import iconOpencodeDark from '@/assets/icons/opencode-dark.svg';
+import iconOpencode from '@/assets/icons/opencode.svg';
+import iconOpenrouterDark from '@/assets/icons/openrouter-dark.svg';
+import iconOpenrouter from '@/assets/icons/openrouter.svg';
+import iconOpenwebuiDark from '@/assets/icons/openwebui-dark.svg';
+import iconOpenwebui from '@/assets/icons/openwebui.svg';
+import iconPerplexity from '@/assets/icons/perplexity.svg';
+import iconPoe from '@/assets/icons/poe.svg';
+import iconQwen from '@/assets/icons/qwen.svg';
+import iconRooDark from '@/assets/icons/roo-dark.svg';
+import iconRoo from '@/assets/icons/roo.svg';
+import iconSambanova from '@/assets/icons/sambanova.svg';
+import iconSensenova from '@/assets/icons/sensenova.svg';
+import iconSiliconflow from '@/assets/icons/siliconflow.svg';
+import iconSpark from '@/assets/icons/spark.svg';
+import iconStepfun from '@/assets/icons/stepfun.svg';
+import iconTogether from '@/assets/icons/together.svg';
+import iconTrae from '@/assets/icons/trae.svg';
+import iconVercelDark from '@/assets/icons/vercel-dark.svg';
+import iconVercel from '@/assets/icons/vercel.svg';
+import iconVertex from '@/assets/icons/vertex.svg';
+import iconVllm from '@/assets/icons/vllm.svg';
+import iconVolcengine from '@/assets/icons/volcengine.svg';
+import iconWindsurfDark from '@/assets/icons/windsurf-dark.svg';
+import iconWindsurf from '@/assets/icons/windsurf.svg';
+import iconXiaomiDark from '@/assets/icons/xiaomi-dark.svg';
+import iconXiaomi from '@/assets/icons/xiaomi.svg';
+import iconYi from '@/assets/icons/yi.svg';
+import iconZenmuxDark from '@/assets/icons/zenmux-dark.svg';
+import iconZenmux from '@/assets/icons/zenmux.svg';
+
+export type AnalyticsEntityIconKind = 'auto' | 'model' | 'provider' | 'credential' | 'client';
+
+const matchClientIcon = (text: string, isDark: boolean): string | null => {
+  if (text.includes('claude-code') || text.includes('claude code')) return iconClaude;
+  if (text.includes('codex')) return iconCodex;
+  if (text.includes('gemini-cli') || text.includes('gemini cli')) return iconGemini;
+  if (text.includes('cursor')) return isDark ? iconCursorDark : iconCursor;
+  if (text.includes('windsurf') || text.includes('codeium')) {
+    return isDark ? iconWindsurfDark : iconWindsurf;
+  }
+  if (text.includes('roocode') || text.includes('roo-code') || /(^|[^a-z])roo([^a-z]|$)/.test(text)) {
+    return isDark ? iconRooDark : iconRoo;
+  }
+  if (text.includes('cline')) return isDark ? iconClineDark : iconCline;
+  if (text.includes('opencode')) return isDark ? iconOpencodeDark : iconOpencode;
+  if (text.includes('cherry')) return iconCherryStudio;
+  if (text.includes('trae')) return iconTrae;
+  if (text.includes('kiro')) return isDark ? iconKiroDark : iconKiro;
+  if (text.includes('openwebui') || text.includes('open-webui')) {
+    return isDark ? iconOpenwebuiDark : iconOpenwebui;
+  }
+  if (text.includes('copilot')) return isDark ? iconCopilotDark : iconCopilot;
+  if (text.includes('devin')) return isDark ? iconDevinDark : iconDevin;
+  return null;
+};
+
+const matchProviderGatewayIcon = (text: string, isDark: boolean): string | null => {
+  if (text.includes('openrouter')) return isDark ? iconOpenrouterDark : iconOpenrouter;
+  if (text.includes('azure') || text.includes('foundry')) return iconAzure;
+  if (text.includes('vertex')) return iconVertex;
+  if (text.includes('bedrock') || /(^|[^a-z])aws([^a-z]|$)/.test(text) || text.includes('amazon')) {
+    return iconBedrock;
+  }
+  if (text.includes('antigravity')) return iconAntigravity;
+  if (text.includes('aistudio') || text.includes('ai-studio') || text.includes('ai studio')) {
+    return isDark ? iconAistudioDark : iconAistudio;
+  }
+  if (text.includes('cloudflare') || text.includes('workers-ai')) return iconCloudflare;
+  if (text.includes('siliconflow') || text.includes('siliconcloud')) return iconSiliconflow;
+  if (text.includes('together')) return iconTogether;
+  if (text.includes('fireworks')) return iconFireworks;
+  if (text.includes('groq')) return isDark ? iconGroqDark : iconGroq;
+  if (text.includes('cerebras')) return iconCerebras;
+  if (text.includes('sambanova')) return iconSambanova;
+  if (text.includes('deepinfra')) return iconDeepinfra;
+  if (text.includes('novita')) return iconNovita;
+  if (text.includes('zenmux')) return isDark ? iconZenmuxDark : iconZenmux;
+  if (text.includes('vercel')) return isDark ? iconVercelDark : iconVercel;
+  if (text.includes('poe')) return iconPoe;
+  if (text.includes('ollama')) return isDark ? iconOllamaDark : iconOllama;
+  if (text.includes('lmstudio') || text.includes('lm-studio')) {
+    return isDark ? iconLmstudioDark : iconLmstudio;
+  }
+  if (text.includes('vllm')) return iconVllm;
+  if (text.includes('huggingface') || /(^|[^a-z])hf([-_/.]|$)/.test(text)) return iconHuggingface;
+  if (text.includes('modelscope')) return iconModelscope;
+  if (text.includes('copilot')) return isDark ? iconCopilotDark : iconCopilot;
+  if (text.includes('github')) return isDark ? iconGithubDark : iconGithub;
+  if (text.includes('volcengine') || text.includes('volc') || text.includes('bytedance') || /(^|[^a-z])ark([^a-z]|$)/.test(text)) {
+    return iconVolcengine;
+  }
+  if (text.includes('coze')) return isDark ? iconCozeDark : iconCoze;
+  if (text.includes('iflow')) return iconIflow;
+  if (text.includes('codex')) return iconCodex;
+  if (text.includes('anthropic') && !text.includes('claude')) {
+    return isDark ? iconAnthropicDark : iconAnthropic;
+  }
+  return null;
+};
+
+const matchModelFamilyIcon = (text: string, isDark: boolean): string | null => {
+  if (text.includes('claude')) return iconClaude;
+  if (text.includes('codex')) return iconCodex;
+  if (text.includes('gemini') || text.includes('gemma') || text.includes('imagen') || text.includes('veo')) {
+    return iconGemini;
+  }
+  if (text.includes('deepseek')) return iconDeepseek;
+  if (text.includes('kimi') || text.includes('moonshot')) {
+    return isDark ? iconKimiDark : iconKimiLight;
+  }
+  if (text.includes('glm') || text.includes('chatglm') || text.includes('zhipu') || text.includes('z.ai') || text.includes('cogview')) {
+    return iconGlm;
+  }
+  if (text.includes('qwen') || text.includes('qwq') || text.includes('qvq') || text.includes('dashscope') || text.includes('tongyi') || text.includes('wanx')) {
+    return iconQwen;
+  }
+  if (text.includes('minimax') || text.includes('abab')) return iconMinimax;
+  if (text.includes('grok') || text.includes('xai') || text.includes('x.ai')) {
+    return isDark ? iconGrokDark : iconGrok;
+  }
+  if (
+    text.includes('mistral') ||
+    text.includes('mixtral') ||
+    text.includes('codestral') ||
+    text.includes('pixtral') ||
+    text.includes('ministral') ||
+    text.includes('devstral') ||
+    text.includes('magistral')
+  ) {
+    return iconMistral;
+  }
+  if (text.includes('cohere') || text.includes('command-r') || text.includes('command-a') || /(^|[^a-z])aya([-_.]|$)/.test(text)) {
+    return iconCohere;
+  }
+  if (text.includes('perplexity') || text.includes('sonar')) return iconPerplexity;
+  if (text.includes('doubao') || text.includes('seed-')) return iconDoubao;
+  if (text.includes('hunyuan') || text.includes('tencent')) return iconHunyuan;
+  if (text.includes('ernie') || text.includes('wenxin') || text.includes('baidu') || text.includes('qianfan')) {
+    return iconBaidu;
+  }
+  if (text.includes('stepfun') || /(^|[^a-z])step[-_0-9]/.test(text)) return iconStepfun;
+  if (text.includes('baichuan')) return iconBaichuan;
+  if (text.includes('01ai') || text.includes('01.ai') || /(^|[^a-z])yi[-_.]/.test(text)) {
+    return iconYi;
+  }
+  if (text.includes('spark') || text.includes('iflytek') || text.includes('xinghuo')) return iconSpark;
+  if (text.includes('sensenova') || text.includes('sensetime')) return iconSensenova;
+  if (text.includes('internlm') || text.includes('internvl')) return iconInternlm;
+  if (text.includes('mimo') || text.includes('xiaomi')) {
+    return isDark ? iconXiaomiDark : iconXiaomi;
+  }
+  if (text.includes('nvidia') || text.includes('nemotron')) return iconNvidia;
+  if (text.includes('llama') || text.includes('meta')) return iconMeta;
+  if (text.includes('devin')) return isDark ? iconDevinDark : iconDevin;
+  if (
+    text.includes('openai') ||
+    text.includes('gpt') ||
+    text.includes('chatgpt') ||
+    text.includes('dall-e') ||
+    text.includes('whisper') ||
+    text.includes('text-embedding') ||
+    /(^|[^a-z])o[134]([-_.]|$)/.test(text)
+  ) {
+    return isDark ? iconOpenaiDark : iconOpenaiLight;
+  }
+  if (text.includes('google')) return iconGemini;
+  if (text.includes('anthropic')) return isDark ? iconAnthropicDark : iconAnthropic;
+  return null;
+};
+
+/**
+ * Resolves a model, provider, credential, or client identifier to a bundled brand SVG icon.
+ * Uses context-aware precedence so e.g. `azure-openai` gets Azure in provider views while
+ * `gpt-5.2` gets OpenAI in model views. Returns null when unrecognized.
+ */
+export function resolveAnalyticsEntityIcon(
+  candidates: ReadonlyArray<string | undefined | null>,
+  resolvedTheme: 'light' | 'dark',
+  kind: AnalyticsEntityIconKind = 'auto'
+): string | null {
+  const isDark = resolvedTheme === 'dark';
+  const text = candidates
+    .filter((item): item is string => Boolean(item && item.trim()))
+    .join(' ')
+    .toLowerCase();
+  if (!text) return null;
+
+  if (kind === 'client') {
+    return (
+      matchClientIcon(text, isDark) ??
+      matchModelFamilyIcon(text, isDark) ??
+      matchProviderGatewayIcon(text, isDark)
+    );
+  }
+
+  if (kind === 'provider' || kind === 'credential') {
+    return (
+      matchProviderGatewayIcon(text, isDark) ??
+      matchModelFamilyIcon(text, isDark) ??
+      matchClientIcon(text, isDark)
+    );
+  }
+
+  // 'model' or 'auto': match model family first, then gateway/provider, then client
+  return (
+    matchModelFamilyIcon(text, isDark) ??
+    matchProviderGatewayIcon(text, isDark) ??
+    matchClientIcon(text, isDark)
+  );
+}

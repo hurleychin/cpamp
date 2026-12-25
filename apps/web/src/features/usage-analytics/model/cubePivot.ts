@@ -24,8 +24,20 @@ import type {
   UsageCredentialDisplayContext,
   UsageCubeGroupBy,
   UsageCubeMetricKey,
+  UsageTokenAnatomyScope,
 } from './types';
 
+export function rowEffectiveTokens(
+  row: number[],
+  tokenScope: UsageTokenAnatomyScope = 'all'
+): number {
+  const total = Number(row[CUBE_COL.TOTAL_TOKENS] ?? 0);
+  const safeTotal = Number.isFinite(total) ? total : 0;
+  if (tokenScope !== 'net') return safeTotal;
+  const cacheRead = Number(row[CUBE_COL.CACHE_READ_TOKENS] ?? 0);
+  const safeCacheRead = Number.isFinite(cacheRead) ? cacheRead : 0;
+  return Math.max(0, safeTotal - safeCacheRead);
+}
 export const CUBE_COL = {
   BUCKET_MS: 0,
   MODEL_IDX: 1,
@@ -134,9 +146,9 @@ export interface CubeTrendSeriesItem {
   tokensByBucket: number[];
   costByBucket: Array<number | null>;
   pricedCallsByBucket: number[];
+  latencySamplesByBucket?: number[];
   totalValue: number;
 }
-
 export interface CubeTrendResult {
   buckets: number[];
   bucketLabels: string[];
@@ -200,11 +212,17 @@ export interface CubeEntityRow {
   requestShare: number;
   tokenShare: number;
   costShare: number;
+  hasInputTokens?: boolean;
+  lastActiveBucketMs?: number | null;
   sparkline: number[];
+  sparklineByMetric?: {
+    cost: number[];
+    tokens: number[];
+    calls: number[];
+  };
   anatomy: CubeTokenAnatomy;
   relatedBreakdown: CubeEntityRelatedRow[];
 }
-
 export interface CubeEntityRankings {
   models: CubeEntityRow[];
   providers: CubeEntityRow[];
@@ -225,11 +243,12 @@ export interface KeyModelCompositionCell {
   shareOfKey: number;
   costSharePct?: number;
   callsSharePct?: number;
-  displaySharePct?: number;
+  displaySharePct?: number | null;
   heatIntensity?: number;
 }
 
 export interface KeyModelCompositionResult {
+  matrixBasis?: 'cost' | 'calls';
   keys: Array<{
     keyId: string;
     label: string;
@@ -534,12 +553,14 @@ export function computeHeadlineMetrics(
   rows: number[][],
   pricing: AnalyticsCubePricing | null | undefined,
   comparison: AnalyticsCubeComparison | null | undefined,
-  isFiltered: boolean
+  isFiltered: boolean,
+  tokenScope: UsageTokenAnatomyScope = 'all'
 ): CubeHeadlineMetrics {
   let calls = 0;
   let failedCalls = 0;
   let totalTokens = 0;
   let inputTokens = 0;
+  let cacheReadTokens = 0;
   let outputTokens = 0;
   let reasoningTokens = 0;
   let costUsdRaw = 0;
@@ -559,9 +580,10 @@ export function computeHeadlineMetrics(
       failedCalls += rowCalls;
     }
     inputTokens += num(row, CUBE_COL.INPUT_TOKENS);
+    cacheReadTokens += num(row, CUBE_COL.CACHE_READ_TOKENS);
     outputTokens += num(row, CUBE_COL.OUTPUT_TOKENS);
     reasoningTokens += num(row, CUBE_COL.REASONING_TOKENS);
-    totalTokens += num(row, CUBE_COL.TOTAL_TOKENS);
+    totalTokens += rowEffectiveTokens(row, tokenScope);
     costUsdRaw += num(row, CUBE_COL.COST_USD);
     pricedCalls += num(row, CUBE_COL.PRICED_CALLS);
     latencySumMs += num(row, CUBE_COL.LATENCY_SUM_MS);
@@ -573,6 +595,8 @@ export function computeHeadlineMetrics(
     streamDecodeMsSum += num(row, CUBE_COL.STREAM_DECODE_MS_SUM);
   }
 
+  const effectiveInputTokens =
+    tokenScope === 'net' ? Math.max(0, inputTokens - cacheReadTokens) : inputTokens;
   const successCalls = Math.max(0, calls - failedCalls);
   const successRate = calls > 0 ? successCalls / calls : 0;
   const pricingUnavailable = Boolean(pricing?.pricing_unavailable);
@@ -602,7 +626,10 @@ export function computeHeadlineMetrics(
           pricedCalls === 0
             ? { ...comparison.metrics.cost_usd, kind: 'unavailable' as const }
             : comparison.metrics.cost_usd,
-        totalTokens: comparison.metrics.total_tokens,
+        totalTokens:
+          tokenScope === 'net'
+            ? { ...comparison.metrics.total_tokens, kind: 'unavailable' as const }
+            : comparison.metrics.total_tokens,
         calls: comparison.metrics.calls,
         avgLatencyMs: comparison.metrics.avg_latency_ms,
       }
@@ -612,10 +639,11 @@ export function computeHeadlineMetrics(
         calls: buildEmptyComparisonMetric(calls),
         avgLatencyMs: buildEmptyComparisonMetric(avgLatencyMs ?? 0),
       };
+  inputTokens = effectiveInputTokens;
 
   return {
     calls,
-    successCalls,
+    successCalls: Math.max(0, calls - failedCalls),
     failedCalls,
     successRate,
     totalTokens,
@@ -721,8 +749,8 @@ export interface ComputeTrendSeriesOptions {
   credentialDisplayContext?: UsageCredentialDisplayContext;
   totalLabel?: string;
   otherLabel?: string;
+  tokenScope?: UsageTokenAnatomyScope;
 }
-
 type TrendBucketAccumulator = {
   calls: number;
   tokens: number;
@@ -1024,12 +1052,11 @@ export function computeTrendSeries(
     }
 
     const calls = num(row, CUBE_COL.CALLS);
-    const tokens = num(row, CUBE_COL.TOTAL_TOKENS);
+    const tokens = rowEffectiveTokens(row, options.tokenScope ?? 'all');
     const costUsd = num(row, CUBE_COL.COST_USD);
     const pricedCalls = num(row, CUBE_COL.PRICED_CALLS);
     const latencySum = num(row, CUBE_COL.LATENCY_SUM_MS);
     const latencySamples = num(row, CUBE_COL.LATENCY_SAMPLES);
-
     entry.latencySumMs += latencySum;
     entry.latencySamples += latencySamples;
     if (metric === 'cost') {
@@ -1091,6 +1118,7 @@ export function computeTrendSeries(
     const tokensByBucket: number[] = [];
     const costByBucket: Array<number | null> = [];
     const pricedCallsByBucket: number[] = [];
+    const latencySamplesByBucket: number[] = [];
     for (const bucketMs of buckets) {
       const acc = group.byBucket.get(bucketMs);
       values.push(extractMetricValue(acc));
@@ -1098,6 +1126,7 @@ export function computeTrendSeries(
       tokensByBucket.push(acc?.tokens ?? 0);
       costByBucket.push(extractBucketCost(acc));
       pricedCallsByBucket.push(acc?.pricedCalls ?? 0);
+      latencySamplesByBucket.push(acc?.latencySamples ?? 0);
     }
     const totalValue =
       metric === 'latency'
@@ -1115,6 +1144,7 @@ export function computeTrendSeries(
       tokensByBucket,
       costByBucket,
       pricedCallsByBucket,
+      latencySamplesByBucket,
       totalValue,
     };
   });
@@ -1125,6 +1155,7 @@ export function computeTrendSeries(
     const tokensByBucket: number[] = [];
     const costByBucket: Array<number | null> = [];
     const pricedCallsByBucket: number[] = [];
+    const latencySamplesByBucket: number[] = [];
     let otherRankTotal = 0;
     let otherLatencySum = 0;
     let otherLatencySamples = 0;
@@ -1158,6 +1189,7 @@ export function computeTrendSeries(
       tokensByBucket.push(merged.tokens);
       costByBucket.push(extractBucketCost(merged));
       pricedCallsByBucket.push(merged.pricedCalls);
+      latencySamplesByBucket.push(merged.latencySamples);
     }
     series.push({
       id: `${groupBy}:__other__`,
@@ -1169,6 +1201,7 @@ export function computeTrendSeries(
       tokensByBucket,
       costByBucket,
       pricedCallsByBucket,
+      latencySamplesByBucket,
       totalValue:
         metric === 'latency'
           ? otherLatencySamples > 0
@@ -1245,7 +1278,10 @@ type EntityAccumulator = {
   streamCalls: number;
   streamOutputTokens: number;
   streamDecodeMsSum: number;
+  lastActiveBucketMs: number | null;
   bucketCalls: Map<number, number>;
+  bucketTokens: Map<number, number>;
+  bucketCost: Map<number, number>;
   related: Map<
     string,
     {
@@ -1266,7 +1302,8 @@ export function computeEntityRankings(
   rows: number[][],
   dims: AnalyticsCubeResponse['dims'],
   apiKeyDisplayMap?: UsageApiKeyDisplayMap,
-  credentialDisplayContext?: UsageCredentialDisplayContext
+  credentialDisplayContext?: UsageCredentialDisplayContext,
+  tokenScope: UsageTokenAnatomyScope = 'all'
 ): CubeEntityRankings {
   const bucketSet = new Set<number>();
   let grandCalls = 0;
@@ -1277,11 +1314,10 @@ export function computeEntityRankings(
   for (const row of rows) {
     bucketSet.add(num(row, CUBE_COL.BUCKET_MS));
     grandCalls += num(row, CUBE_COL.CALLS);
-    grandTokens += num(row, CUBE_COL.TOTAL_TOKENS);
+    grandTokens += rowEffectiveTokens(row, tokenScope);
     grandCost += num(row, CUBE_COL.COST_USD);
     grandPricedCalls += num(row, CUBE_COL.PRICED_CALLS);
   }
-  const sortedBuckets = Array.from(bucketSet).sort((left, right) => left - right);
 
   const modelMap = new Map<string, EntityAccumulator>();
   const providerMap = new Map<string, EntityAccumulator>();
@@ -1331,7 +1367,10 @@ export function computeEntityRankings(
         streamCalls: 0,
         streamOutputTokens: 0,
         streamDecodeMsSum: 0,
+        lastActiveBucketMs: null,
         bucketCalls: new Map<number, number>(),
+        bucketTokens: new Map<number, number>(),
+        bucketCost: new Map<number, number>(),
         related: new Map(),
       };
       map.set(meta.id, entry);
@@ -1339,7 +1378,7 @@ export function computeEntityRankings(
 
     const rowCalls = num(row, CUBE_COL.CALLS);
     const isFailed = num(row, CUBE_COL.FAILED) !== 0;
-    const rowTokens = num(row, CUBE_COL.TOTAL_TOKENS);
+    const rowTokens = rowEffectiveTokens(row, tokenScope);
     const rowCost = num(row, CUBE_COL.COST_USD);
     const rowPriced = num(row, CUBE_COL.PRICED_CALLS);
     const rowLatSum = num(row, CUBE_COL.LATENCY_SUM_MS);
@@ -1365,7 +1404,12 @@ export function computeEntityRankings(
     entry.streamCalls += num(row, CUBE_COL.STREAM_CALLS);
     entry.streamOutputTokens += num(row, CUBE_COL.STREAM_OUTPUT_TOKENS);
     entry.streamDecodeMsSum += num(row, CUBE_COL.STREAM_DECODE_MS_SUM);
+    if (rowCalls > 0 && bucketMs > 0 && (entry.lastActiveBucketMs === null || bucketMs > entry.lastActiveBucketMs)) {
+      entry.lastActiveBucketMs = bucketMs;
+    }
     entry.bucketCalls.set(bucketMs, (entry.bucketCalls.get(bucketMs) ?? 0) + rowCalls);
+    entry.bucketTokens.set(bucketMs, (entry.bucketTokens.get(bucketMs) ?? 0) + rowTokens);
+    entry.bucketCost.set(bucketMs, (entry.bucketCost.get(bucketMs) ?? 0) + (rowPriced > 0 ? rowCost : 0));
 
     if (relatedKey) {
       let rel = entry.related.get(relatedKey);
@@ -1473,6 +1517,8 @@ export function computeEntityRankings(
       modelLabel
     );
   }
+  const sortedBuckets = Array.from(bucketSet).sort((a, b) => a - b);
+
 
   const finalize = (map: Map<string, EntityAccumulator>): CubeEntityRow[] => {
     const items: CubeEntityRow[] = [];
@@ -1512,8 +1558,12 @@ export function computeEntityRankings(
           : grandTokens > 0
             ? tokenShare
             : requestShare;
-
       const sparkline = sortedBuckets.map((ms) => entry.bucketCalls.get(ms) ?? 0);
+      const sparklineByMetric = {
+        cost: sortedBuckets.map((ms) => entry.bucketCost.get(ms) ?? 0),
+        tokens: sortedBuckets.map((ms) => entry.bucketTokens.get(ms) ?? 0),
+        calls: sparkline,
+      };
 
       const anatomy: CubeTokenAnatomy = {
         cacheRead: entry.cacheReadTokens,
@@ -1620,12 +1670,14 @@ export function computeEntityRankings(
         requestShare,
         tokenShare,
         costShare,
+        hasInputTokens: inputDenom > 0,
+        lastActiveBucketMs: entry.lastActiveBucketMs,
         sparkline,
+        sparklineByMetric,
         anatomy,
         relatedBreakdown,
       });
     }
-
     return items.sort((left, right) => {
       if (grandPricedCalls > 0) {
         return (
@@ -1659,7 +1711,8 @@ export function computeKeyModelComposition(
   topModels = 6,
   apiKeyDisplayMap?: UsageApiKeyDisplayMap,
   otherLabel = 'Other',
-  pricingUnavailable = false
+  pricingUnavailable = false,
+  tokenScope: UsageTokenAnatomyScope = 'all'
 ): KeyModelCompositionResult {
   const keyTotals = new Map<
     string,
@@ -1703,7 +1756,7 @@ export function computeKeyModelComposition(
 
     const calls = num(row, CUBE_COL.CALLS);
     const failedCalls = num(row, CUBE_COL.FAILED) !== 0 ? calls : 0;
-    const tokens = num(row, CUBE_COL.TOTAL_TOKENS);
+    const tokens = rowEffectiveTokens(row, tokenScope);
     const costUsdRaw = num(row, CUBE_COL.COST_USD);
     const pricedCalls = num(row, CUBE_COL.PRICED_CALLS);
     const latSum = num(row, CUBE_COL.LATENCY_SUM_MS);
@@ -1852,24 +1905,12 @@ export function computeKeyModelComposition(
       latAcc[targetModelId].sum += pEntry.latencySumMs;
       latAcc[targetModelId].samples += pEntry.latencySamples;
     }
-
-    const keyHasPricedSpend = hasCost && keyRow.pricedCalls > 0 && keyRow.totalCostUsdRaw > 0;
     for (const modelCol of models) {
       const cell = rowCells[modelCol.modelId];
       const lat = latAcc[modelCol.modelId];
       cell.successRate = cell.calls > 0 ? (cell.calls - cell.failedCalls) / cell.calls : 0;
       cell.costUsd = !pricingUnavailable && cell.pricedCalls > 0 ? cell.costUsdRaw : null;
       cell.avgLatencyMs = lat && lat.samples > 0 ? lat.sum / lat.samples : null;
-      const costShare =
-        keyHasPricedSpend && cell.costUsd !== null
-          ? cell.costUsd / keyRow.totalCostUsdRaw
-          : 0;
-      const callsShare = keyRow.totalCalls > 0 ? cell.calls / keyRow.totalCalls : 0;
-      const displayShare = keyHasPricedSpend ? costShare : callsShare;
-      cell.shareOfKey = displayShare;
-      cell.costSharePct = costShare * 100;
-      cell.callsSharePct = callsShare * 100;
-      cell.displaySharePct = displayShare * 100;
     }
 
     cells[keyRow.keyId] = rowCells;
@@ -1892,12 +1933,30 @@ export function computeKeyModelComposition(
     }
   }
   const heatUsesCost = hasCost && maxCost > 0;
+  const matrixBasis: 'cost' | 'calls' = heatUsesCost ? 'cost' : 'calls';
   for (const keyRow of keys) {
     const rowCells = cells[keyRow.keyId];
     if (!rowCells) continue;
+    const keyHasPricedSpend = heatUsesCost && keyRow.pricedCalls > 0 && keyRow.totalCostUsdRaw > 0;
     for (const modelCol of models) {
       const cell = rowCells[modelCol.modelId];
       if (!cell) continue;
+      const costShare =
+        keyHasPricedSpend && cell.costUsd !== null
+          ? cell.costUsd / keyRow.totalCostUsdRaw
+          : 0;
+      const callsShare = keyRow.totalCalls > 0 ? cell.calls / keyRow.totalCalls : 0;
+      // Use one unified percentage basis across the entire matrix so '%' means the same
+      // thing in every row; unpriced cells in a cost-based matrix report null ('—').
+      const displaySharePct = heatUsesCost
+        ? keyHasPricedSpend && cell.costUsd !== null
+          ? costShare * 100
+          : null
+        : callsShare * 100;
+      cell.shareOfKey = heatUsesCost ? costShare : callsShare;
+      cell.costSharePct = costShare * 100;
+      cell.callsSharePct = callsShare * 100;
+      cell.displaySharePct = displaySharePct;
       const raw = heatUsesCost
         ? (cell.costUsd ?? 0) / maxCost
         : maxCalls > 0
@@ -1914,14 +1973,11 @@ export function computeKeyModelComposition(
     values: keys.map((keyRow) => {
       const cell = cells[keyRow.keyId]?.[modelCol.modelId];
       if (!cell) return 0;
-      // Every bar shares one physical unit. When pricing is available and any
-      // cell has priced calls we chart USD (0 for unpriced cells) instead of
-      // mixing tokens into the cost axis; tooltips distinguish pricedCalls === 0 as unavailable.
       return hasCost ? cell.costUsdRaw : cell.totalTokens;
     }),
   }));
 
-  return { keys, models, cells, series };
+  return { matrixBasis, keys, models, cells, series };
 }
 
 export function computeSankeyFlow(
@@ -1930,7 +1986,8 @@ export function computeSankeyFlow(
   metric: UsageCubeMetricKey,
   maxPerColumn = 8,
   apiKeyDisplayMap?: UsageApiKeyDisplayMap,
-  otherLabel = 'Other'
+  otherLabel = 'Other',
+  tokenScope: UsageTokenAnatomyScope = 'all'
 ): SankeyFlowResult {
   let totalCostAll = 0;
   for (const row of rows) {
@@ -1945,10 +2002,9 @@ export function computeSankeyFlow(
 
   const weightOf = (row: number[]): number => {
     if (flowMetric === 'cost') return num(row, CUBE_COL.COST_USD);
-    if (flowMetric === 'tokens') return num(row, CUBE_COL.TOTAL_TOKENS);
+    if (flowMetric === 'tokens') return rowEffectiveTokens(row, tokenScope);
     return num(row, CUBE_COL.CALLS);
   };
-
   const keyWeights = new Map<string, { id: string; label: string; rawKey: string; filterValue: string; value: number }>();
   const modelWeights = new Map<string, { id: string; label: string; rawKey: string; filterValue: string; value: number }>();
   const providerWeights = new Map<string, { id: string; label: string; rawKey: string; filterValue: string; value: number }>();

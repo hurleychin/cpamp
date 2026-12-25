@@ -219,7 +219,30 @@ tr:hover .matrixDrillTrigger:not(:disabled) {
   font-weight: 600;
 }
 
+.entityBrandIcon {
+  flex-shrink: 0;
+  object-fit: contain;
+}
+
+.entityNameInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.entityNameEllipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .providerCellName {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   color: var(--text-primary);
   font-weight: 500;
 }
@@ -564,12 +587,13 @@ td.successRateGood {
 }
 
 .moverName {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .moverDeltaValue {
@@ -705,12 +729,13 @@ td.successRateGood {
 }
 
 .failureTargetModel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .failureTargetMeta {
@@ -889,6 +914,13 @@ td.successRateGood {
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 600;
+}
+
+.subPairModelChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
 }
 
 .subPairArrow {

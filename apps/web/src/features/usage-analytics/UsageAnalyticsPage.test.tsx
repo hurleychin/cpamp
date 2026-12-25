@@ -7,6 +7,7 @@ import { UsageCoverageWarning } from '@/components/usage/UsageCoverageWarning';
 import { buildSourceInfoMap } from '@/utils/sourceResolver';
 import type { UseUsageAnalyticsReturn } from './hooks/useUsageAnalytics';
 import { buildUsageAnalyticsCsvExport } from './model/csvExport';
+import { computeTokenAnatomy } from './model/cubePivot';
 import type {
   CubeEntityRow,
   CubeHeadlineMetrics,
@@ -723,19 +724,19 @@ afterEach(() => {
 });
 
 describe('UsageAnalyticsPage', () => {
-  it('renders insights as the default canonical tab with tiles, trend, token anatomy, rankings, key comparison, and sankey flow', () => {
+  it('renders insights as the default canonical tab with overview, trend, unified 5-dimension workbench, and sankey flow', () => {
     const renderer = renderPage();
     const text = getText(renderer.root);
 
     expect(text).toContain('usage_analytics.tab_insights');
     expect(text).toContain('usage_analytics.tab_performance');
     expect(text).toContain('usage_analytics.tab_rhythm');
-    expect(text).toContain('usage_analytics.token_anatomy_title');
-    expect(text).toContain('usage_analytics.ranking_models_title');
-    expect(text).toContain('usage_analytics.ranking_providers_title');
-    expect(text).toContain('usage_analytics.ranking_credentials_title');
-    expect(text).toContain('usage_analytics.client_attribution_title');
-    expect(text).toContain('usage_analytics.key_comparison_title');
+    expect(text).toContain('usage_analytics.breakdown_cost_title');
+    expect(text).toContain('usage_analytics.dimension_model');
+    expect(text).toContain('usage_analytics.dimension_provider');
+    expect(text).toContain('usage_analytics.dimension_credential');
+    expect(text).toContain('usage_analytics.dimension_apiKey');
+    expect(text).toContain('usage_analytics.dimension_client');
     expect(text).toContain('usage_analytics.sankey_title');
   });
 
@@ -762,9 +763,24 @@ describe('UsageAnalyticsPage', () => {
     renderer = renderPage();
     const costTile = renderer.root.findByProps({ 'data-testid': 'headline-tile-cost' });
     expect(costTile.props.disabled).toBe(true);
-    expect(getText(costTile)).toContain('—');
-    expect(getText(costTile)).toContain('usage_analytics.pricing_unavailable_short');
-    expect(getText(costTile)).not.toContain('$0.00');
+    expect(getText(costTile.parent!)).toContain('usage_analytics.pricing_unavailable_short');
+    expect(costTile.props['aria-label']).toContain('—');
+    expect(costTile.props['aria-label']).not.toContain('$0.00');
+  });
+
+  it('shows one comparison reference and suppresses deltas when dimension filters are applied', () => {
+    mocks.usageState = createUsageState({ compare: true, cubeCompareMode: 'same_time_previous_week' });
+    const renderer = renderPage();
+    const overview = () => getText(renderer.root.findByProps({ 'data-testid': 'insights-overview' }));
+    expect(overview().match(/usage_analytics\.vs_same_time_last_week/g)).toHaveLength(1);
+    expect(overview()).toContain('↑25.0%');
+    renderer.unmount();
+
+    mocks.usageState = createUsageState({ compare: true, isCubeDimensionFiltered: true });
+    const filteredRenderer = renderPage();
+    const filtered = getText(filteredRenderer.root.findByProps({ 'data-testid': 'insights-overview' }));
+    expect(filtered).toContain('usage_analytics.filtered_slice_note');
+    expect(filtered).not.toContain('↑25.0%');
   });
 
   it('shows partial pricing badge on cost tile using truncated percent formatting (never 100%)', () => {
@@ -779,10 +795,7 @@ describe('UsageAnalyticsPage', () => {
     const renderer = renderPage();
     const badge = renderer.root.findByProps({ 'data-testid': 'partial-pricing-badge' });
     expect(getText(badge)).toContain('usage_analytics.partial_pricing_badge');
-    // Badge and price-attention accessory share one non-overlapping corner row.
-    const corner = badge.parent;
-    expect(corner).not.toBeNull();
-    expect(getText(corner!)).toContain('usage_analytics.partial_pricing_badge');
+    expect(getText(badge.parent!)).not.toContain('usage_analytics.col_cost_per_call');
     expect(mocks.translationCalls).toContainEqual([
       'usage_analytics.partial_pricing_badge',
       { percent: '99.9' },
@@ -825,6 +838,7 @@ describe('UsageAnalyticsPage', () => {
     mocks.usageState = createUsageState({
       activeTab: 'insights',
       isTransitioning: true,
+      compare: true,
       cubeCompareMode: 'same_time_previous_day',
     });
     renderer = renderPage();
@@ -862,15 +876,91 @@ describe('UsageAnalyticsPage', () => {
     expect(renderer.root.findByProps({ 'data-testid': 'drawer-related-list' })).toBeDefined();
   });
 
-  it('toggles TokenAnatomyStrip between all and net views', () => {
+  it('switches the attached overview breakdown strip dynamically across all 4 headline metrics', () => {
+    mocks.usageState = createUsageState({ metric: 'cost', effectiveMetric: 'cost' });
+    const renderer = renderPage();
+    expect(
+      renderer.root.findAllByProps({ 'data-testid': 'overview-breakdown-cost' })
+    ).toHaveLength(1);
+
+    mocks.usageState = createUsageState({ metric: 'tokens', effectiveMetric: 'tokens' });
+    act(() => {
+      renderer.update(<UsageAnalyticsPage />);
+    });
+    expect(renderer.root.findAllByProps({ 'data-testid': 'token-anatomy-strip' })).toHaveLength(1);
+
+    mocks.usageState = createUsageState({ metric: 'calls', effectiveMetric: 'calls' });
+    act(() => {
+      renderer.update(<UsageAnalyticsPage />);
+    });
+    expect(
+      renderer.root.findAllByProps({ 'data-testid': 'overview-breakdown-calls' })
+    ).toHaveLength(1);
+
+    mocks.usageState = createUsageState({ metric: 'latency', effectiveMetric: 'latency' });
+    act(() => {
+      renderer.update(<UsageAnalyticsPage />);
+    });
+    expect(
+      renderer.root.findAllByProps({ 'data-testid': 'overview-breakdown-latency' })
+    ).toHaveLength(1);
+  });
+
+  it('toggles TokenAnatomyStrip between all and net views when tokens metric is active', () => {
     const setAnatomyScope = vi.fn();
-    mocks.usageState = createUsageState({ setAnatomyScope });
+    mocks.usageState = createUsageState({
+      metric: 'tokens',
+      effectiveMetric: 'tokens',
+      setAnatomyScope,
+    });
     const renderer = renderPage();
 
     clickHostButton(findHostButtonByText(renderer, 'usage_analytics.anatomy_scope_net'));
     expect(setAnatomyScope).toHaveBeenCalledWith('net');
   });
 
+  it('distinguishes zero cache hits from unavailable output statistics', () => {
+    mocks.usageState = createUsageState({
+      metric: 'tokens',
+      effectiveMetric: 'tokens',
+      tokenAnatomy: {
+        cacheRead: 0,
+        cacheWrite: 0,
+        uncachedInput: 90,
+        regularOutput: 0,
+        reasoningOutput: 0,
+        totalWithCache: 90,
+        netTokens: 90,
+        cacheHitRate: 0,
+        reasoningShare: 0,
+        segments: [
+          { key: 'cacheRead', tokens: 0, shareAll: 0, shareNet: 0 },
+          { key: 'cacheWrite', tokens: 0, shareAll: 0, shareNet: 0 },
+          { key: 'uncachedInput', tokens: 90, shareAll: 1, shareNet: 1 },
+          { key: 'regularOutput', tokens: 0, shareAll: 0, shareNet: 0 },
+          { key: 'reasoningOutput', tokens: 0, shareAll: 0, shareNet: 0 },
+        ],
+      },
+    });
+    const renderer = renderPage();
+    const cacheHit = renderer.root.findByProps({ 'data-testid': 'anatomy-cache-hit-rate' });
+    const reasoning = renderer.root.findByProps({ 'data-testid': 'anatomy-reasoning-share' });
+    expect(getText(cacheHit)).toContain('0.0%');
+    expect(getText(reasoning)).toContain('—');
+    expect(getText(reasoning)).not.toContain('0.0%');
+  });
+
+  it('does not imply zero shares when the selected Token scope is empty', () => {
+    mocks.usageState = createUsageState({
+      metric: 'tokens',
+      effectiveMetric: 'tokens',
+      tokenAnatomy: computeTokenAnatomy([]),
+    });
+    const renderer = renderPage();
+    const anatomy = getText(renderer.root.findByProps({ 'data-testid': 'token-anatomy-strip' }));
+    expect(anatomy).toContain('—');
+    expect(anatomy).not.toContain('0.0%');
+  });
   it('renders ClientAttributionCard retention caption, inline redacted raw_prefixes (top 3), and opens EntityDetailDrawer with 0..100 success rate', () => {
     const toggleFilterDimension = vi.fn();
     mocks.usageState = createUsageState({
@@ -899,8 +989,14 @@ describe('UsageAnalyticsPage', () => {
     });
 
     const renderer = renderPage();
-    const card = renderer.root.findByProps({ 'data-testid': 'client-attribution-card' });
-    const cardText = getText(card);
+    const workbench = renderer.root.findByProps({ 'data-testid': 'entity-breakdown-workbench' });
+    const clientsTabBtn = workbench
+      .findAllByType('button')
+      .find((b) => getText(b).includes('usage_analytics.dimension_client'));
+    if (!clientsTabBtn) throw new Error('Clients tab button not found');
+    clickHostButton(clientsTabBtn);
+
+    const cardText = getText(workbench);
     expect(cardText).toContain('usage_analytics.client_retention_truncated');
     expect(cardText).toContain('98.5%');
     expect(cardText).not.toContain('9850.0%');
@@ -914,9 +1010,7 @@ describe('UsageAnalyticsPage', () => {
     expect(rowBtn.props.title).toContain('hidden/4.0.0');
     clickHostButton(rowBtn);
     expect(toggleFilterDimension).toHaveBeenCalledWith('clientCategory', 'ide');
-    const inspectBtn = card.findByProps({
-      'aria-label': 'usage_analytics.inspect_entity_aria',
-    });
+    const inspectBtn = renderer.root.findByProps({ 'data-testid': 'inspect-client-ide' });
     clickHostButton(inspectBtn);
 
     const drawerText = getText(renderer.root);
@@ -929,18 +1023,6 @@ describe('UsageAnalyticsPage', () => {
     mocks.usageState = usageState;
     let renderer = renderPage();
 
-    const copyBtn = renderer.root
-      .findAllByType('button')
-      .find((node) => node.props['aria-label'] === 'usage_analytics.copy_api_key');
-    if (!copyBtn) throw new Error('Copy button not found');
-    clickHostButton(copyBtn);
-    await act(async () => Promise.resolve());
-    expect(mocks.copyToClipboard).toHaveBeenCalledWith('sk-client-key-original');
-    expect(usageState.toggleFilterDimension).not.toHaveBeenCalled();
-
-    clickHostButton(findHostButtonByText(renderer, 'usage_analytics.key_view_matrix'));
-    expect(usageState.setKeyComparisonView).toHaveBeenCalledWith('matrix');
-
     clickHostButton(renderer.root.findByProps({ 'data-testid': 'inspect-model-gpt-4o' }));
     clickHostButton(findHostButtonByText(renderer, 'usage_analytics.drawer_narrow_filter'));
     expect(usageState.toggleFilterDimension).toHaveBeenCalledWith('model', 'gpt-4o');
@@ -949,6 +1031,25 @@ describe('UsageAnalyticsPage', () => {
     clickHostButton(findHostButtonByText(renderer, 'usage_analytics.view_monitoring_details'));
     expect(mocks.navigate).toHaveBeenCalledWith(expect.stringContaining('/monitoring?'));
     expect(mocks.navigate).toHaveBeenCalledWith(expect.stringContaining('model=gpt-4o'));
+
+    const apiKeyTabBtn = renderer.root
+      .findByProps({ 'data-testid': 'entity-breakdown-workbench' })
+      .findAllByType('button')
+      .find((b) => getText(b).includes('usage_analytics.dimension_apiKey'));
+    if (!apiKeyTabBtn) throw new Error('API Key tab button not found');
+    clickHostButton(apiKeyTabBtn);
+
+    const copyBtn = renderer.root
+      .findAllByType('button')
+      .find((node) => node.props['aria-label'] === 'usage_analytics.copy_api_key');
+    if (!copyBtn) throw new Error('Copy button not found');
+    clickHostButton(copyBtn);
+    await act(async () => Promise.resolve());
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith('sk-client-key-original');
+    expect(usageState.toggleFilterDimension).not.toHaveBeenCalledWith('apiKeyHash', expect.anything());
+
+    clickHostButton(findHostButtonByText(renderer, 'usage_analytics.key_view_matrix'));
+    expect(usageState.setKeyComparisonView).toHaveBeenCalledWith('matrix');
     renderer.unmount();
 
     const noCopyKey = createCubeEntity({
@@ -960,6 +1061,7 @@ describe('UsageAnalyticsPage', () => {
       apiKeyCopyValue: undefined,
     });
     mocks.usageState = createUsageState({
+      focusHint: 'apiKeys',
       rankings: {
         hasPricedCalls: true,
         models: [],
@@ -1092,6 +1194,50 @@ describe('UsageAnalyticsPage', () => {
         .findAllByType('button')
         .some((b) => getText(b).includes('usage_analytics.show_legend'))
     ).toBe(false);
+  });
+
+  it('suppresses total-only comparison overlay in grouped CubeTrendChart mode and displays scope hint', () => {
+    mocks.usageState = createUsageState({
+      compare: true,
+      groupBy: 'model',
+      metric: 'cost',
+      trendSeries: {
+        ...createTrendSeries('cost'),
+        groupBy: 'model',
+        series: [
+          {
+            id: 'gpt-5',
+            label: 'gpt-5',
+            filterValue: 'gpt-5',
+            isOther: false,
+            values: [0.3, 0.5],
+            callsByBucket: [1, 2],
+            tokensByBucket: [100, 200],
+            costByBucket: [0.3, 0.5],
+            pricedCallsByBucket: [1, 2],
+            totalValue: 0.8,
+          },
+          {
+            id: 'claude-4',
+            label: 'claude-4',
+            filterValue: 'claude-4',
+            isOther: false,
+            values: [0.2, 0.2],
+            callsByBucket: [1, 1],
+            tokensByBucket: [80, 80],
+            costByBucket: [0.2, 0.2],
+            pricedCallsByBucket: [1, 1],
+            totalValue: 0.4,
+          },
+        ],
+        comparisonValues: [0.9, 1.1],
+      },
+    });
+    const renderer = renderPage();
+    const trendChart = renderer.root.findAllByType(EChartsView)[0];
+    expect(trendChart.props.option.series).toHaveLength(2);
+    const summary = renderer.root.findByProps({ 'data-testid': 'cube-trend-summary' });
+    expect(getText(summary)).toContain('usage_analytics.cube_trend_summary_compare_total_only');
   });
 
   it('distinguishes pre-storage heatmap cells from zero traffic and drills down to monitoring with exact bounds', () => {
@@ -1245,13 +1391,9 @@ describe('UsageAnalyticsPage', () => {
     const renderer = renderPage();
     expect(renderer.root.findByProps({ 'data-testid': 'insights-kpi-skeleton' })).toBeDefined();
     expect(renderer.root.findByProps({ 'data-testid': 'insights-trend-skeleton' })).toBeDefined();
-    const rankingSkeleton = renderer.root.findByProps({
-      'data-testid': 'insights-ranking-skeleton',
-    });
-    expect(rankingSkeleton.findAllByProps({ 'data-skeleton-variant': 'list' })).toHaveLength(4);
     expect(renderer.root.findByProps({ 'data-testid': 'insights-table-skeleton' })).toBeDefined();
+    expect(renderer.root.findByProps({ 'data-testid': 'insights-sankey-skeleton' })).toBeDefined();
     expect(renderer.root.findAllByProps({ 'data-testid': 'headline-metric-tiles' })).toHaveLength(0);
-
     const warmCube = {} as NonNullable<UseUsageAnalyticsReturn['cube']>;
     mocks.usageState = createUsageState({
       loading: true,
@@ -1608,7 +1750,7 @@ describe('UsageAnalyticsPage', () => {
     expect(latencyChart.props.option.series[1].connectNulls).toBe(false);
   });
 
-  it('switches ranking card sort order via SegmentedTabs group buttons', () => {
+  it('sorts rows in EntityBreakdownWorkbench when clicking column sort headers', () => {
     const baseState = createUsageState();
     mocks.usageState = createUsageState({
       rankings: {
@@ -1646,24 +1788,20 @@ describe('UsageAnalyticsPage', () => {
       },
     });
     const renderer = renderPage();
-    const modelCard = renderer.root.findByProps({ 'data-testid': 'ranking-card-model' });
-    const sortGroup = modelCard.findByProps({ role: 'group' });
-    const buttons = sortGroup.findAllByType('button');
-    expect(buttons.map((btn) => btn.props['aria-pressed'])).toEqual([true, false, false]);
+    const workbench = renderer.root.findByProps({ 'data-testid': 'entity-breakdown-workbench' });
+    const reqSortBtn = workbench
+      .findAllByType('button')
+      .find((b) => getText(b).includes('usage_analytics.col_requests'));
+    if (!reqSortBtn) throw new Error('Requests sort button not found');
+    clickHostButton(reqSortBtn);
 
-    act(() => {
-      buttons[1].props.onClick();
-    });
-    expect(sortGroup.findAllByType('button').map((btn) => btn.props['aria-pressed'])).toEqual([
-      false,
-      true,
-      false,
-    ]);
-    const cardDump = JSON.stringify(renderer.toJSON());
-    expect(cardDump.indexOf('high-calls-low-sr-model')).toBeGreaterThan(-1);
-    expect(cardDump.indexOf('high-cost-model')).toBeGreaterThan(-1);
-    expect(cardDump.indexOf('high-calls-low-sr-model')).toBeLessThan(
-      cardDump.indexOf('high-cost-model')
+    const tableText = getText(
+      renderer.root.findByProps({ 'data-testid': 'workbench-table-models' })
+    );
+    expect(tableText.indexOf('high-calls-low-sr-model')).toBeGreaterThan(-1);
+    expect(tableText.indexOf('high-cost-model')).toBeGreaterThan(-1);
+    expect(tableText.indexOf('high-calls-low-sr-model')).toBeLessThan(
+      tableText.indexOf('high-cost-model')
     );
   });
 });
