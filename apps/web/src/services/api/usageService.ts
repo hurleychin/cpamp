@@ -2301,7 +2301,9 @@ export interface AnalyticsTelemetryRequest {
 export interface AnalyticsDistributionStats {
   samples: number;
   sampled: boolean;
+  min?: number | null;
   avg: number | null;
+  max?: number | null;
   p50: number | null;
   p95: number | null;
 }
@@ -2310,10 +2312,19 @@ export interface AnalyticsTelemetryBucket {
   bucket_ms: number;
   calls: number;
   failed_calls: number;
+  latency_min_ms?: number | null;
+  latency_avg_ms?: number | null;
+  latency_max_ms?: number | null;
   latency_p50_ms: number | null;
   latency_p95_ms: number | null;
+  ttft_min_ms?: number | null;
+  ttft_avg_ms?: number | null;
+  ttft_max_ms?: number | null;
   ttft_p50_ms: number | null;
   ttft_p95_ms: number | null;
+  tps_min?: number | null;
+  tps_avg?: number | null;
+  tps_max?: number | null;
   tps_p50: number | null;
   tps_p95: number | null;
   rate_limit_429: number;

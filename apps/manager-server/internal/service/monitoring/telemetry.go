@@ -81,10 +81,19 @@ type AnalyticsTelemetryBucket struct {
 	BucketMS          int64    `json:"bucket_ms"`
 	Calls             int64    `json:"calls"`
 	FailedCalls       int64    `json:"failed_calls"`
+	LatencyMinMS      *float64 `json:"latency_min_ms"`
+	LatencyAvgMS      *float64 `json:"latency_avg_ms"`
+	LatencyMaxMS      *float64 `json:"latency_max_ms"`
 	LatencyP50MS      *float64 `json:"latency_p50_ms"`
 	LatencyP95MS      *float64 `json:"latency_p95_ms"`
+	TTFTMinMS         *float64 `json:"ttft_min_ms"`
+	TTFTAvgMS         *float64 `json:"ttft_avg_ms"`
+	TTFTMaxMS         *float64 `json:"ttft_max_ms"`
 	TTFTP50MS         *float64 `json:"ttft_p50_ms"`
 	TTFTP95MS         *float64 `json:"ttft_p95_ms"`
+	TPSMin            *float64 `json:"tps_min"`
+	TPSAvg            *float64 `json:"tps_avg"`
+	TPSMax            *float64 `json:"tps_max"`
 	TPSP50            *float64 `json:"tps_p50"`
 	TPSP95            *float64 `json:"tps_p95"`
 	RateLimit429      int64    `json:"rate_limit_429"`
@@ -848,10 +857,19 @@ func materializeTelemetryBuckets(bucketMap map[int64]*telemetryBucketAcc) []Anal
 			BucketMS:          acc.bucketMS,
 			Calls:             acc.calls,
 			FailedCalls:       acc.failedCalls,
+			LatencyMinMS:      latStats.Min,
+			LatencyAvgMS:      latStats.Avg,
+			LatencyMaxMS:      latStats.Max,
 			LatencyP50MS:      latStats.P50,
 			LatencyP95MS:      latStats.P95,
+			TTFTMinMS:         ttftStats.Min,
+			TTFTAvgMS:         ttftStats.Avg,
+			TTFTMaxMS:         ttftStats.Max,
 			TTFTP50MS:         ttftStats.P50,
 			TTFTP95MS:         ttftStats.P95,
+			TPSMin:            tpsStats.Min,
+			TPSAvg:            tpsStats.Avg,
+			TPSMax:            tpsStats.Max,
 			TPSP50:            tpsStats.P50,
 			TPSP95:            tpsStats.P95,
 			RateLimit429:      acc.rateLimit429,

@@ -57,6 +57,15 @@ func TestAnalyticsTelemetryEmptyResponseSerializesNonNullArrays(t *testing.T) {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
+	summaryObj := obj["summary"].(map[string]any)
+	for _, metric := range []string{"latency", "ttft", "tps"} {
+		dist := summaryObj[metric].(map[string]any)
+		for _, field := range []string{"min", "avg", "max", "p50", "p95"} {
+			if value, exists := dist[field]; !exists || value != nil {
+				t.Fatalf("summary.%s.%s = (%v, exists=%v), want explicit null", metric, field, value, exists)
+			}
+		}
+	}
 	for _, field := range []string{"buckets", "by_dimension", "model_provider_matrix", "scatter", "failure_groups", "substitution_pairs"} {
 		arr, ok := obj[field].([]any)
 		if !ok || arr == nil {
@@ -159,6 +168,38 @@ func TestAnalyticsTelemetryTPSModesAndReasoningTokens(t *testing.T) {
 	if exResp.Summary.TPS.P50 == nil || math.Abs(*exResp.Summary.TPS.P50-75.0) > 1e-9 {
 		t.Fatalf("exclude_ttft p50 = %v, want 75", exResp.Summary.TPS.P50)
 	}
+	checkStats := func(name string, stats AnalyticsDistributionStats, min, avg, max float64) {
+		t.Helper()
+		if stats.Min == nil || stats.Avg == nil || stats.Max == nil || math.Abs(*stats.Min-min) > 1e-9 || math.Abs(*stats.Avg-avg) > 1e-9 || math.Abs(*stats.Max-max) > 1e-9 {
+			t.Fatalf("%s = %+v, want min/avg/max %v/%v/%v", name, stats, min, avg, max)
+		}
+	}
+	checkStats("summary latency", exResp.Summary.Latency, 500, 1200, 2500)
+	checkStats("summary ttft", exResp.Summary.TTFT, 200, 320, 500)
+	checkStats("summary tps", exResp.Summary.TPS, 50, 75, 100)
+	if len(exResp.ByDimension) != 2 || len(exResp.ModelProviderMatrix) != 2 || len(exResp.Buckets) != 1 {
+		t.Fatalf("unexpected rows: dimensions=%d matrix=%d buckets=%d", len(exResp.ByDimension), len(exResp.ModelProviderMatrix), len(exResp.Buckets))
+	}
+	for _, rows := range [][]AnalyticsTelemetryDimensionRow{exResp.ByDimension, exResp.ModelProviderMatrix} {
+		for _, row := range rows {
+			switch row.Key {
+			case "gpt-5":
+				checkStats("gpt latency", row.Latency, 500, 940, 1200)
+				checkStats("gpt ttft", row.TTFT, 200, 275, 500)
+				checkStats("gpt tps", row.TPS, 100, 100, 100)
+			case "gemini-2.5-pro":
+				checkStats("gemini latency", row.Latency, 2500, 2500, 2500)
+				checkStats("gemini ttft", row.TTFT, 500, 500, 500)
+				checkStats("gemini tps", row.TPS, 50, 50, 50)
+			default:
+				t.Fatalf("unexpected dimension or matrix key %q", row.Key)
+			}
+		}
+	}
+	bucket := exResp.Buckets[0]
+	checkStats("bucket latency", AnalyticsDistributionStats{Min: bucket.LatencyMinMS, Avg: bucket.LatencyAvgMS, Max: bucket.LatencyMaxMS}, 500, 1200, 2500)
+	checkStats("bucket ttft", AnalyticsDistributionStats{Min: bucket.TTFTMinMS, Avg: bucket.TTFTAvgMS, Max: bucket.TTFTMaxMS}, 200, 320, 500)
+	checkStats("bucket tps", AnalyticsDistributionStats{Min: bucket.TPSMin, Avg: bucket.TPSAvg, Max: bucket.TPSMax}, 50, 75, 100)
 	// Scatter contains events with ttft > 0 && latency > 0: e1, e2, e3, e5, e6 (e4 has ttft=0).
 	if len(exResp.Scatter) != 5 {
 		t.Fatalf("scatter len = %d, want 5", len(exResp.Scatter))
@@ -205,6 +246,36 @@ func TestAnalyticsTelemetryTPSModesAndReasoningTokens(t *testing.T) {
 	}
 	if *r1.Summary.TPS.P95 != *r2.Summary.TPS.P95 || len(r1.Scatter) != len(r2.Scatter) {
 		t.Fatalf("repeat mismatch: %+v vs %+v", r1.Summary.TPS, r2.Summary.TPS)
+	}
+}
+
+func TestAnalyticsTelemetryEmptyBucketDistributionsSerializeNull(t *testing.T) {
+	ctx := context.Background()
+	db := newMonitoringTestStore(t)
+	baseMS := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC).UnixMilli()
+	event := monitoringEvent("empty-bucket", baseMS+1000, "gpt-5", "a1", "s1", false, 0, 0, 0, 0, 0, nil)
+	if _, err := db.UsageEvents.InsertBatch(ctx, []usage.Event{event}); err != nil {
+		t.Fatalf("InsertBatch: %v", err)
+	}
+	resp, err := New(db, false).AnalyticsTelemetry(ctx, AnalyticsTelemetryRequest{FromMS: baseMS, ToMS: baseMS + cubeHourMS})
+	if err != nil {
+		t.Fatalf("AnalyticsTelemetry: %v", err)
+	}
+	if len(resp.Buckets) != 1 {
+		t.Fatalf("buckets = %d, want 1", len(resp.Buckets))
+	}
+	raw, err := json.Marshal(resp.Buckets[0])
+	if err != nil {
+		t.Fatalf("marshal bucket: %v", err)
+	}
+	var bucket map[string]any
+	if err := json.Unmarshal(raw, &bucket); err != nil {
+		t.Fatalf("unmarshal bucket: %v", err)
+	}
+	for _, field := range []string{"latency_min_ms", "latency_avg_ms", "latency_max_ms", "latency_p50_ms", "latency_p95_ms", "ttft_min_ms", "ttft_avg_ms", "ttft_max_ms", "ttft_p50_ms", "ttft_p95_ms", "tps_min", "tps_avg", "tps_max", "tps_p50", "tps_p95"} {
+		if value, exists := bucket[field]; !exists || value != nil {
+			t.Fatalf("bucket.%s = (%v, exists=%v), want explicit null", field, value, exists)
+		}
 	}
 }
 
