@@ -49,7 +49,7 @@ import type {
 import { TokenAnatomyStrip } from './TokenAnatomyStrip';
 import styles from '../UsageAnalyticsPage.module.scss';
 export type EntityDrawerTarget =
-  | { kind: 'cube'; row: CubeEntityRow }
+  | { kind: 'cube'; row: CubeEntityRow; source?: 'rankings' | 'workbench' }
   | {
       kind: 'client';
       row: AnalyticsClientCategoryRow;
@@ -357,6 +357,54 @@ export function EntityDetailDrawer({
                 </div>
               )}
             </DrawerSectionCard>
+
+            {target.kind === 'cube' ? (
+              <DrawerSectionCard title={t('usage_analytics.efficiency_drawer_section')}>
+                <div className={styles.drawerKpiGrid} data-testid="drawer-efficiency-grid">
+                  {[
+                    {
+                      label: t('usage_analytics.efficiency_col_blended_cost'),
+                      value:
+                        pricingUnavailable || target.row.blendedCostPer1M === null
+                          ? UNAVAILABLE_COST_DISPLAY
+                          : formatUsageUsd(target.row.blendedCostPer1M),
+                    },
+                    {
+                      label: t('usage_analytics.efficiency_drawer_no_cache_cost'),
+                      value:
+                        pricingUnavailable || target.row.cacheEconomics.simCalls <= 0
+                          ? UNAVAILABLE_COST_DISPLAY
+                          : formatUsageUsd(target.row.cacheEconomics.noCacheCostUsd),
+                    },
+                    {
+                      label: t('usage_analytics.efficiency_drawer_cache_savings'),
+                      value:
+                        pricingUnavailable || target.row.cacheEconomics.savingsUsd === null
+                          ? UNAVAILABLE_COST_DISPLAY
+                          : `${target.row.cacheEconomics.savingsUsd >= 0 ? '+' : '-'}${formatUsageUsd(
+                              Math.abs(target.row.cacheEconomics.savingsUsd)
+                            )}${
+                              target.row.cacheEconomics.savingsRate !== null
+                                ? ` (${(target.row.cacheEconomics.savingsRate * 100).toFixed(1)}%)`
+                                : ''
+                            }`,
+                    },
+                    {
+                      label: t('usage_analytics.efficiency_drawer_sim_coverage'),
+                      value:
+                        pricingUnavailable || target.row.calls <= 0
+                          ? UNAVAILABLE_COST_DISPLAY
+                          : `${Math.round(target.row.cacheEconomics.coverageRatio * 100)}%`,
+                    },
+                  ].map((item) => (
+                    <div key={item.label} className={styles.drawerKpiCard}>
+                      <span className={styles.drawerKpiLabel}>{item.label}</span>
+                      <strong className={styles.drawerKpiValue}>{item.value}</strong>
+                    </div>
+                  ))}
+                </div>
+              </DrawerSectionCard>
+            ) : null}
 
             {target.kind === 'cube' ? (
               <TokenAnatomyStrip

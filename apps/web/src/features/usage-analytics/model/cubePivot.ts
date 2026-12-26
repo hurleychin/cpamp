@@ -63,6 +63,10 @@ export const CUBE_COL = {
   STREAM_CALLS: 21,
   STREAM_OUTPUT_TOKENS: 22,
   STREAM_DECODE_MS_SUM: 23,
+  PRICED_TOTAL_TOKENS: 24,
+  CACHE_SIM_CALLS: 25,
+  CACHE_SIM_ACTUAL_COST_USD: 26,
+  CACHE_SIM_NO_CACHE_COST_USD: 27,
 } as const;
 
 export const INVALID_API_KEY_SENTINEL = '__no_matching_api_key_id__';
@@ -77,6 +81,19 @@ export interface CubeInteractiveFilters {
   searchQuery?: string;
 }
 
+export interface CubeCacheEconomics {
+  simCalls: number;
+  totalCalls: number;
+  coverageRatio: number;
+  actualCostUsd: number;
+  noCacheCostUsd: number;
+  savingsUsd: number | null;
+  savingsRate: number | null;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  isComplete: boolean;
+}
+
 export interface CubeHeadlineMetrics {
   calls: number;
   successCalls: number;
@@ -89,10 +106,14 @@ export interface CubeHeadlineMetrics {
   costUsd: number | null;
   costUsdRaw: number;
   pricedCalls: number;
+  pricedTotalTokens: number;
+  blendedCostPer1M: number | null;
   pricedRatio: number;
   pricingUnavailable: boolean;
   isPartialPricing: boolean;
+  isCompletePricing: boolean;
   historicalBandingPartial: boolean;
+  cacheEconomics: CubeCacheEconomics;
   avgLatencyMs: number | null;
   latencySamples: number;
   avgTtftMs: number | null;
@@ -210,6 +231,10 @@ export interface CubeEntityRow {
   costUsdRaw: number;
   pricedCalls: number;
   costPerCall: number | null;
+  pricedTotalTokens: number;
+  blendedCostPer1M: number | null;
+  isCompletePricing: boolean;
+  cacheEconomics: CubeCacheEconomics;
   avgLatencyMs: number | null;
   latencySamples: number;
   avgTtftMs: number | null;
@@ -359,6 +384,94 @@ export interface CubeFacetOptions {
 const num = (row: number[], idx: number): number => {
   const val = row[idx];
   return typeof val === 'number' && Number.isFinite(val) ? val : 0;
+};
+
+const readRowPricedTotalTokens = (
+  row: number[],
+  rowCalls: number,
+  rowPricedCalls: number
+): { tokens: number; unknownPricedTokens: boolean } => {
+  if (row.length > CUBE_COL.PRICED_TOTAL_TOKENS) {
+    const raw = row[CUBE_COL.PRICED_TOTAL_TOKENS];
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return { tokens: Math.max(0, raw), unknownPricedTokens: false };
+    }
+  }
+  if (rowPricedCalls > 0 && rowPricedCalls >= rowCalls) {
+    return { tokens: Math.max(0, num(row, CUBE_COL.TOTAL_TOKENS)), unknownPricedTokens: false };
+  }
+  return { tokens: 0, unknownPricedTokens: rowPricedCalls > 0 };
+};
+
+const readRowCacheSim = (
+  row: number[]
+): { calls: number; actualCostUsd: number; noCacheCostUsd: number } => {
+  if (row.length <= CUBE_COL.CACHE_SIM_NO_CACHE_COST_USD) {
+    return { calls: 0, actualCostUsd: 0, noCacheCostUsd: 0 };
+  }
+  return {
+    calls: Math.max(0, num(row, CUBE_COL.CACHE_SIM_CALLS)),
+    actualCostUsd: num(row, CUBE_COL.CACHE_SIM_ACTUAL_COST_USD),
+    noCacheCostUsd: num(row, CUBE_COL.CACHE_SIM_NO_CACHE_COST_USD),
+  };
+};
+
+const computeBlendedCostPer1M = (params: {
+  costUsdRaw: number;
+  pricedCalls: number;
+  pricedTotalTokens: number;
+  pricingUnavailable: boolean;
+  unknownPricedTokens: boolean;
+}): number | null => {
+  if (
+    params.pricingUnavailable ||
+    params.unknownPricedTokens ||
+    params.pricedCalls <= 0 ||
+    params.pricedTotalTokens <= 0
+  ) {
+    return null;
+  }
+  const value = (params.costUsdRaw * 1_000_000) / params.pricedTotalTokens;
+  if (!Number.isFinite(value)) return null;
+  return value === 0 ? 0 : value;
+};
+
+const buildCubeCacheEconomics = (params: {
+  simCalls: number;
+  totalCalls: number;
+  actualCostUsd: number;
+  noCacheCostUsd: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  pricingUnavailable?: boolean;
+}): CubeCacheEconomics => {
+  const {
+    totalCalls,
+    cacheReadTokens,
+    cacheCreationTokens,
+    pricingUnavailable = false,
+  } = params;
+  const simCalls = pricingUnavailable ? 0 : params.simCalls;
+  const actualCostUsd = pricingUnavailable ? 0 : params.actualCostUsd;
+  const noCacheCostUsd = pricingUnavailable ? 0 : params.noCacheCostUsd;
+  const savingsUsd = simCalls > 0 ? noCacheCostUsd - actualCostUsd : null;
+  const savingsRate =
+    savingsUsd !== null && noCacheCostUsd > 0 ? savingsUsd / noCacheCostUsd : null;
+  const coverageRatio = totalCalls > 0 ? Math.min(1, Math.max(0, simCalls / totalCalls)) : 0;
+  const isComplete = totalCalls > 0 && simCalls >= totalCalls;
+
+  return {
+    simCalls,
+    totalCalls,
+    coverageRatio,
+    actualCostUsd,
+    noCacheCostUsd,
+    savingsUsd: savingsUsd === 0 ? 0 : savingsUsd,
+    savingsRate: savingsRate === 0 ? 0 : savingsRate,
+    cacheReadTokens,
+    cacheCreationTokens,
+    isComplete,
+  };
 };
 
 const readDim = (arr: string[] | undefined, idx: number): string => {
@@ -591,10 +704,16 @@ export function computeHeadlineMetrics(
   let totalTokens = 0;
   let inputTokens = 0;
   let cacheReadTokens = 0;
+  let cacheCreationTokens = 0;
   let outputTokens = 0;
   let reasoningTokens = 0;
   let costUsdRaw = 0;
   let pricedCalls = 0;
+  let pricedTotalTokens = 0;
+  let unknownPricedTokens = false;
+  let cacheSimCalls = 0;
+  let cacheSimActualCostUsd = 0;
+  let cacheSimNoCacheCostUsd = 0;
   let latencySumMs = 0;
   let latencySamples = 0;
   let ttftSumMs = 0;
@@ -611,11 +730,20 @@ export function computeHeadlineMetrics(
     }
     inputTokens += num(row, CUBE_COL.INPUT_TOKENS);
     cacheReadTokens += num(row, CUBE_COL.CACHE_READ_TOKENS);
+    cacheCreationTokens += num(row, CUBE_COL.CACHE_CREATION_TOKENS);
     outputTokens += num(row, CUBE_COL.OUTPUT_TOKENS);
     reasoningTokens += num(row, CUBE_COL.REASONING_TOKENS);
     totalTokens += rowEffectiveTokens(row, tokenScope);
     costUsdRaw += num(row, CUBE_COL.COST_USD);
-    pricedCalls += num(row, CUBE_COL.PRICED_CALLS);
+    const rowPricedCalls = num(row, CUBE_COL.PRICED_CALLS);
+    pricedCalls += rowPricedCalls;
+    const rowPricedTokens = readRowPricedTotalTokens(row, rowCalls, rowPricedCalls);
+    pricedTotalTokens += rowPricedTokens.tokens;
+    unknownPricedTokens = unknownPricedTokens || rowPricedTokens.unknownPricedTokens;
+    const rowCacheSim = readRowCacheSim(row);
+    cacheSimCalls += rowCacheSim.calls;
+    cacheSimActualCostUsd += rowCacheSim.actualCostUsd;
+    cacheSimNoCacheCostUsd += rowCacheSim.noCacheCostUsd;
     latencySumMs += num(row, CUBE_COL.LATENCY_SUM_MS);
     latencySamples += num(row, CUBE_COL.LATENCY_SAMPLES);
     ttftSumMs += num(row, CUBE_COL.TTFT_SUM_MS);
@@ -638,7 +766,26 @@ export function computeHeadlineMetrics(
       : calls > 0
         ? Math.min(1, Math.max(0, pricedCalls / calls))
         : 0;
+  const historicalBandingPartial = Boolean(pricing?.historical_banding_partial);
   const isPartialPricing = costUsd !== null && pricedRatio > 0 && pricedRatio < 1;
+  const isCompletePricing =
+    !pricingUnavailable && calls > 0 && pricedCalls >= calls && !historicalBandingPartial;
+  const blendedCostPer1M = computeBlendedCostPer1M({
+    costUsdRaw,
+    pricedCalls,
+    pricedTotalTokens,
+    pricingUnavailable,
+    unknownPricedTokens,
+  });
+  const cacheEconomics = buildCubeCacheEconomics({
+    simCalls: cacheSimCalls,
+    totalCalls: calls,
+    actualCostUsd: cacheSimActualCostUsd,
+    noCacheCostUsd: cacheSimNoCacheCostUsd,
+    cacheReadTokens,
+    cacheCreationTokens,
+    pricingUnavailable,
+  });
   const avgLatencyMs = latencySamples > 0 ? latencySumMs / latencySamples : null;
   const avgTtftMs = ttftSamples > 0 ? ttftSumMs / ttftSamples : null;
   const avgStreamTps = streamDecodeMsSum > 0 ? (streamOutputTokens * 1000) / streamDecodeMsSum : null;
@@ -683,10 +830,14 @@ export function computeHeadlineMetrics(
     costUsd,
     costUsdRaw,
     pricedCalls,
+    pricedTotalTokens,
+    blendedCostPer1M,
     pricedRatio,
     pricingUnavailable,
     isPartialPricing,
-    historicalBandingPartial: Boolean(pricing?.historical_banding_partial),
+    isCompletePricing,
+    historicalBandingPartial,
+    cacheEconomics,
     avgLatencyMs,
     latencySamples,
     avgTtftMs,
@@ -1331,6 +1482,11 @@ type EntityAccumulator = {
   regularOutputTokens: number;
   costUsdRaw: number;
   pricedCalls: number;
+  pricedTotalTokens: number;
+  unknownPricedTokens: boolean;
+  cacheSimCalls: number;
+  cacheSimActualCostUsd: number;
+  cacheSimNoCacheCostUsd: number;
   latencySumMs: number;
   latencySamples: number;
   ttftSumMs: number;
@@ -1363,7 +1519,8 @@ export function computeEntityRankings(
   dims: AnalyticsCubeResponse['dims'],
   apiKeyDisplayMap?: UsageApiKeyDisplayMap,
   credentialDisplayContext?: UsageCredentialDisplayContext,
-  tokenScope: UsageTokenAnatomyScope = 'all'
+  tokenScope: UsageTokenAnatomyScope = 'all',
+  pricing?: AnalyticsCubePricing | null
 ): CubeEntityRankings {
   const bucketSet = new Set<number>();
   let grandCalls = 0;
@@ -1420,6 +1577,11 @@ export function computeEntityRankings(
         regularOutputTokens: 0,
         costUsdRaw: 0,
         pricedCalls: 0,
+        pricedTotalTokens: 0,
+        unknownPricedTokens: false,
+        cacheSimCalls: 0,
+        cacheSimActualCostUsd: 0,
+        cacheSimNoCacheCostUsd: 0,
         latencySumMs: 0,
         latencySamples: 0,
         ttftSumMs: 0,
@@ -1457,6 +1619,14 @@ export function computeEntityRankings(
     entry.regularOutputTokens += num(row, CUBE_COL.REGULAR_OUTPUT_TOKENS);
     entry.costUsdRaw += rowCost;
     entry.pricedCalls += rowPriced;
+    const rowPricedTokens = readRowPricedTotalTokens(row, rowCalls, rowPriced);
+    entry.pricedTotalTokens += rowPricedTokens.tokens;
+    entry.unknownPricedTokens =
+      entry.unknownPricedTokens || rowPricedTokens.unknownPricedTokens;
+    const rowCacheSim = readRowCacheSim(row);
+    entry.cacheSimCalls += rowCacheSim.calls;
+    entry.cacheSimActualCostUsd += rowCacheSim.actualCostUsd;
+    entry.cacheSimNoCacheCostUsd += rowCacheSim.noCacheCostUsd;
     entry.latencySumMs += rowLatSum;
     entry.latencySamples += rowLatSamples;
     entry.ttftSumMs += num(row, CUBE_COL.TTFT_SUM_MS);
@@ -1578,8 +1748,8 @@ export function computeEntityRankings(
     );
   }
   const sortedBuckets = Array.from(bucketSet).sort((a, b) => a - b);
-
-
+  const pricingUnavailable = Boolean(pricing?.pricing_unavailable);
+  const historicalBandingPartial = Boolean(pricing?.historical_banding_partial);
   const finalize = (map: Map<string, EntityAccumulator>): CubeEntityRow[] => {
     const items: CubeEntityRow[] = [];
     for (const entry of map.values()) {
@@ -1588,6 +1758,27 @@ export function computeEntityRankings(
       const costUsd = entry.pricedCalls > 0 ? entry.costUsdRaw : null;
       const costPerCall =
         entry.pricedCalls > 0 ? entry.costUsdRaw / entry.pricedCalls : null;
+      const blendedCostPer1M = computeBlendedCostPer1M({
+        costUsdRaw: entry.costUsdRaw,
+        pricedCalls: entry.pricedCalls,
+        pricedTotalTokens: entry.pricedTotalTokens,
+        pricingUnavailable,
+        unknownPricedTokens: entry.unknownPricedTokens,
+      });
+      const isCompletePricing =
+        !pricingUnavailable &&
+        entry.calls > 0 &&
+        entry.pricedCalls >= entry.calls &&
+        !historicalBandingPartial;
+      const cacheEconomics = buildCubeCacheEconomics({
+        simCalls: entry.cacheSimCalls,
+        totalCalls: entry.calls,
+        actualCostUsd: entry.cacheSimActualCostUsd,
+        noCacheCostUsd: entry.cacheSimNoCacheCostUsd,
+        cacheReadTokens: entry.cacheReadTokens,
+        cacheCreationTokens: entry.cacheCreationTokens,
+        pricingUnavailable,
+      });
       const avgLatencyMs =
         entry.latencySamples > 0 ? entry.latencySumMs / entry.latencySamples : null;
       const avgTtftMs = entry.ttftSamples > 0 ? entry.ttftSumMs / entry.ttftSamples : null;
@@ -1720,6 +1911,10 @@ export function computeEntityRankings(
         costUsdRaw: entry.costUsdRaw,
         pricedCalls: entry.pricedCalls,
         costPerCall,
+        pricedTotalTokens: entry.pricedTotalTokens,
+        blendedCostPer1M,
+        isCompletePricing,
+        cacheEconomics,
         avgLatencyMs,
         latencySamples: entry.latencySamples,
         avgTtftMs,
@@ -1799,6 +1994,8 @@ export function computeKeyModelComposition(
     cacheReadTokens: number;
     costUsdRaw: number;
     pricedCalls: number;
+    pricedTotalTokens: number;
+    unknownPricedTokens: boolean;
     latencySumMs: number;
     latencySamples: number;
     ttftSumMs: number;
@@ -1815,6 +2012,8 @@ export function computeKeyModelComposition(
     cacheReadTokens: 0,
     costUsdRaw: 0,
     pricedCalls: 0,
+    pricedTotalTokens: 0,
+    unknownPricedTokens: false,
     latencySumMs: 0,
     latencySamples: 0,
     ttftSumMs: 0,
@@ -1831,6 +2030,8 @@ export function computeKeyModelComposition(
     target.cacheReadTokens += source.cacheReadTokens;
     target.costUsdRaw += source.costUsdRaw;
     target.pricedCalls += source.pricedCalls;
+    target.pricedTotalTokens += source.pricedTotalTokens;
+    target.unknownPricedTokens = target.unknownPricedTokens || source.unknownPricedTokens;
     target.latencySumMs += source.latencySumMs;
     target.latencySamples += source.latencySamples;
     target.ttftSumMs += source.ttftSumMs;
@@ -1852,10 +2053,13 @@ export function computeKeyModelComposition(
     pricedCalls: acc.pricedCalls,
     costPerCall:
       !pricingUnavailable && acc.pricedCalls > 0 ? acc.costUsdRaw / acc.pricedCalls : null,
-    costPerMillionTokens:
-      !pricingUnavailable && acc.calls > 0 && acc.pricedCalls === acc.calls && acc.totalTokens > 0
-        ? (acc.costUsdRaw * 1_000_000) / acc.totalTokens
-        : null,
+    costPerMillionTokens: computeBlendedCostPer1M({
+      costUsdRaw: acc.costUsdRaw,
+      pricedCalls: acc.pricedCalls,
+      pricedTotalTokens: acc.pricedTotalTokens,
+      pricingUnavailable,
+      unknownPricedTokens: acc.unknownPricedTokens,
+    }),
     avgLatencyMs: acc.latencySamples > 0 ? acc.latencySumMs / acc.latencySamples : null,
     avgTtftMs: acc.ttftSamples > 0 ? acc.ttftSumMs / acc.ttftSamples : null,
     ttftSamples: acc.ttftSamples,
@@ -1947,6 +2151,10 @@ export function computeKeyModelComposition(
     pEntry.cacheReadTokens += cacheReadTokens;
     pEntry.costUsdRaw += costUsdRaw;
     pEntry.pricedCalls += pricedCalls;
+    const rowPricedTokens = readRowPricedTotalTokens(row, calls, pricedCalls);
+    pEntry.pricedTotalTokens += rowPricedTokens.tokens;
+    pEntry.unknownPricedTokens =
+      pEntry.unknownPricedTokens || rowPricedTokens.unknownPricedTokens;
     pEntry.latencySumMs += latSum;
     pEntry.latencySamples += latSamples;
     pEntry.ttftSumMs += ttftSum;

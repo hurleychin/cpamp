@@ -1209,4 +1209,86 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
     expect(latestResult?.perfCompareSeries).toBeNull();
     expect(lastTelemetryCall()?.seriesBy).toBeUndefined();
   });
+
+  it('activates only cubeQuery on the efficiency tab and binds refresh, error, staleness, and pricing to cubeQuery', async () => {
+    useMonitoringAnalyticsCubeMock.mockImplementation(() => ({
+      enabled: true,
+      loading: true,
+      error: 'cube failed',
+      data: {
+        ...sampleCubeResponse(),
+        pricing: {
+          pricing_unavailable: false,
+          priced_requests: 8,
+          total_requests: 8,
+          priced_ratio: 1,
+          historical_banding_partial: true,
+        },
+      },
+      dataStale: true,
+      isTransitioning: true,
+      lastRefreshedAt: null,
+      serviceBase: 'http://manager.local',
+      unavailableReason: 'monitoring_disabled',
+      refresh: cubeRefresh,
+    }));
+    useMonitoringAnalyticsTelemetryMock.mockImplementation(() => ({
+      enabled: true,
+      loading: false,
+      error: 'telemetry failed',
+      data: sampleTelemetryResponse(),
+      dataStale: false,
+      isTransitioning: false,
+      lastRefreshedAt: null,
+      serviceBase: 'http://manager.local',
+      unavailableReason: '',
+      refresh: telemetryRefresh,
+    }));
+
+    await mount(['/usage-analytics?tab=efficiency']);
+
+    const lastCubeCall =
+      useMonitoringAnalyticsCubeMock.mock.calls[
+        useMonitoringAnalyticsCubeMock.mock.calls.length - 1
+      ]?.[0];
+    const lastClientsCall =
+      useMonitoringAnalyticsClientsMock.mock.calls[
+        useMonitoringAnalyticsClientsMock.mock.calls.length - 1
+      ]?.[0];
+    const lastTelemetryCall =
+      useMonitoringAnalyticsTelemetryMock.mock.calls[
+        useMonitoringAnalyticsTelemetryMock.mock.calls.length - 1
+      ]?.[0];
+    const lastHeatmapCall = [...useMonitoringAnalyticsMock.mock.calls]
+      .reverse()
+      .find((call) => call[0].include?.heatmap && call[0].include?.summary)?.[0];
+
+    expect(latestResult?.activeTab).toBe('efficiency');
+    expect(lastCubeCall?.paused).toBe(false);
+    expect(lastClientsCall?.paused).toBe(true);
+    expect(lastTelemetryCall?.paused).toBe(true);
+    expect(lastHeatmapCall?.paused).toBe(true);
+
+    expect(latestResult?.loading).toBe(true);
+    expect(latestResult?.error).toBe('cube failed');
+    expect(latestResult?.activeDataStale).toBe(true);
+    expect(latestResult?.isTransitioning).toBe(true);
+    expect(latestResult?.unavailableReason).toBe('monitoring_disabled');
+    expect(latestResult?.rankings.models[0]?.isCompletePricing).toBe(false);
+
+    cubeRefresh.mockClear();
+    clientsRefresh.mockClear();
+    telemetryRefresh.mockClear();
+    heatmapRefresh.mockClear();
+
+    await act(async () => {
+      latestResult?.refresh();
+      await Promise.resolve();
+    });
+
+    expect(cubeRefresh).toHaveBeenCalledWith({ force: true });
+    expect(clientsRefresh).not.toHaveBeenCalled();
+    expect(telemetryRefresh).not.toHaveBeenCalled();
+    expect(heatmapRefresh).not.toHaveBeenCalled();
+  });
 });

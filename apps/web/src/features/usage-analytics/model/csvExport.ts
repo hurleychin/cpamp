@@ -40,8 +40,34 @@ export type UsageAnalyticsCsvExportInput = {
   telemetry?: AnalyticsTelemetryResponse | null;
   telemetryTableView?: 'cross_provider' | 'dimension';
   insightsFocusDimension?: 'apiKeys' | 'models' | 'providers' | 'credentials';
+  efficiencyDimension?: 'models' | 'providers' | 'apiKeys' | 'credentials';
+  efficiencyIncludePartial?: boolean;
   pricingUnavailable?: boolean;
   timeRange?: string;
+};
+
+export const selectEfficiencyRows = (
+  rows: CubeEntityRow[],
+  includePartial: boolean
+): { completeRows: CubeEntityRow[]; partialRows: CubeEntityRow[]; visibleRows: CubeEntityRow[] } => {
+  const completeRows: CubeEntityRow[] = [];
+  const partialRows: CubeEntityRow[] = [];
+  for (const row of rows) {
+    if (row.pricedCalls <= 0 || row.pricedTotalTokens <= 0) continue;
+    if (row.isCompletePricing) {
+      completeRows.push(row);
+    } else {
+      partialRows.push(row);
+    }
+  }
+  const sortBySpendThenUnit = (a: CubeEntityRow, b: CubeEntityRow) =>
+    b.costUsdRaw - a.costUsdRaw ||
+    (b.blendedCostPer1M ?? -1) - (a.blendedCostPer1M ?? -1) ||
+    b.pricedTotalTokens - a.pricedTotalTokens;
+  completeRows.sort(sortBySpendThenUnit);
+  partialRows.sort(sortBySpendThenUnit);
+  const visibleRows = includePartial ? [...completeRows, ...partialRows] : completeRows;
+  return { completeRows, partialRows, visibleRows };
 };
 
 // eslint-disable-next-line no-control-regex
@@ -262,6 +288,57 @@ const serializeCubeEntityCsv = (
     ]),
   };
 };
+
+const formatSignedMetricForCsv = (
+  value: number | null | undefined,
+  digits: number,
+  unavailable: boolean
+): CsvCellValue => {
+  if (unavailable || value === null || value === undefined || !Number.isFinite(value)) {
+    return UNAVAILABLE_COST_DISPLAY;
+  }
+  const rounded = Number(value.toFixed(digits));
+  return rounded === 0 ? 0 : rounded;
+};
+
+const serializeEfficiencyCsv = (
+  rows: CubeEntityRow[],
+  pricingUnavailable: boolean
+): { headers: string[]; rows: CsvCellValue[][] } => ({
+  headers: [
+    'entity',
+    'calls',
+    'priced_calls',
+    'priced_total_tokens',
+    'cost_usd',
+    'blended_cost_per_1m',
+    'cost_per_call',
+    'cache_sim_calls',
+    'cache_actual_cost_usd',
+    'cache_no_cache_cost_usd',
+    'cache_savings_usd',
+    'cache_savings_rate',
+    'cache_hit_rate',
+  ],
+  rows: rows.map((row) => {
+    const hasSim = !pricingUnavailable && row.cacheEconomics.simCalls > 0;
+    return [
+      row.label,
+      row.calls,
+      row.pricedCalls,
+      row.pricedTotalTokens,
+      formatCostForCsv(row.costUsd, pricingUnavailable),
+      formatCostForCsv(row.blendedCostPer1M, pricingUnavailable),
+      formatCostForCsv(row.costPerCall, pricingUnavailable),
+      pricingUnavailable ? 0 : row.cacheEconomics.simCalls,
+      formatCostForCsv(hasSim ? row.cacheEconomics.actualCostUsd : null, pricingUnavailable),
+      formatCostForCsv(hasSim ? row.cacheEconomics.noCacheCostUsd : null, pricingUnavailable),
+      formatSignedMetricForCsv(row.cacheEconomics.savingsUsd, 6, !hasSim),
+      formatSignedMetricForCsv(row.cacheEconomics.savingsRate, 6, !hasSim),
+      formatRatePercent(row.cacheHitRate),
+    ];
+  }),
+});
 
 const serializeProviderCsv = (
   providerRows: UsageProviderRow[],
@@ -584,6 +661,8 @@ export const buildUsageAnalyticsCsvExport = ({
   telemetry = null,
   telemetryTableView = 'cross_provider',
   insightsFocusDimension = 'apiKeys',
+  efficiencyDimension = 'models',
+  efficiencyIncludePartial = false,
   pricingUnavailable = false,
   timeRange,
 }: UsageAnalyticsCsvExportInput): UsageAnalyticsCsvExport | null => {
@@ -612,6 +691,19 @@ export const buildUsageAnalyticsCsvExport = ({
       table = serializeCredentialCsv(credentialRows, pricingUnavailable);
     } else {
       table = serializeTimelineCsv(timeline, pricingUnavailable);
+    }
+  } else if (canonicalTab === 'efficiency') {
+    const sourceRows =
+      efficiencyDimension === 'providers'
+        ? cubeProviderRows
+        : efficiencyDimension === 'apiKeys'
+          ? cubeApiKeyRows
+          : efficiencyDimension === 'credentials'
+            ? cubeCredentialRows
+            : cubeModelRows;
+    const { visibleRows } = selectEfficiencyRows(sourceRows, efficiencyIncludePartial);
+    if (visibleRows.length > 0) {
+      table = serializeEfficiencyCsv(visibleRows, pricingUnavailable);
     }
   } else if (canonicalTab === 'performance') {
     if (

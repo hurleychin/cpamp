@@ -592,8 +592,8 @@ func TestHandleAnalyticsCubeAndClientsContractAndValidation(t *testing.T) {
 		t.Fatalf("unmarshal cube payload: %v", err)
 	}
 	cols, ok := cubePayload["columns"].([]any)
-	if !ok || len(cols) != 24 {
-		t.Fatalf("cube columns = %#v, want 24 columns", cubePayload["columns"])
+	if !ok || len(cols) != 28 {
+		t.Fatalf("cube columns = %#v, want 28 columns", cubePayload["columns"])
 	}
 	rows, ok := cubePayload["rows"].([]any)
 	if !ok || len(rows) != 1 {

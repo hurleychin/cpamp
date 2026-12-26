@@ -122,6 +122,7 @@ type Row struct {
 	StreamOutputTokens            int64
 	StreamReasoningTokens         int64
 	StreamDecodeMSSum             int64
+	HasInvalidCacheSimEvent       bool
 }
 
 type Coverage struct {
@@ -1197,7 +1198,6 @@ func nullInt64(value sql.NullInt64) any {
 	}
 	return value.Int64
 }
-
 
 func (r *repository) acquireCatchUp(ctx context.Context) error {
 	select {

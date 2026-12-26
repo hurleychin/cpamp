@@ -12,6 +12,8 @@ export interface TokenAnatomyStripProps {
   onScopeChange: (scope: UsageTokenAnatomyScope) => void;
   compact?: boolean;
   embedded?: boolean;
+  cacheSavingsLabel?: string | null;
+  onOpenEfficiencyTab?: () => void;
 }
 
 const SEGMENT_CLASS_MAP: Record<TokenAnatomySegmentKey, string> = {
@@ -28,6 +30,8 @@ export function TokenAnatomyStrip({
   onScopeChange,
   compact = false,
   embedded = false,
+  cacheSavingsLabel = null,
+  onOpenEfficiencyTab,
 }: TokenAnatomyStripProps) {
   const { t } = useTranslation();
   const [activeKey, setActiveKey] = useState<TokenAnatomySegmentKey | null>(null);
@@ -134,6 +138,16 @@ export function TokenAnatomyStrip({
             >
               {t('usage_analytics.reasoning_share')}: <strong>{reasoningShareText}</strong>
             </span>
+            {!compact && cacheSavingsLabel && onOpenEfficiencyTab ? (
+              <button
+                type="button"
+                className={styles.anatomyActionLink}
+                data-testid="anatomy-cache-savings-link"
+                onClick={onOpenEfficiencyTab}
+              >
+                {cacheSavingsLabel}
+              </button>
+            ) : null}
           </div>
           <SegmentedTabs
             ariaLabel={t('usage_analytics.anatomy_scope_aria_label')}

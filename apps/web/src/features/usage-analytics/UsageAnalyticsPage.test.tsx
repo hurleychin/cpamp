@@ -176,6 +176,21 @@ const createCubeEntity = (overrides: Partial<CubeEntityRow> = {}): CubeEntityRow
   costUsdRaw: 1.25,
   costUsd: 1.25,
   pricedCalls: 12,
+  pricedTotalTokens: 1200,
+  blendedCostPer1M: (1.25 * 1_000_000) / 1200,
+  isCompletePricing: true,
+  cacheEconomics: {
+    simCalls: 12,
+    totalCalls: 12,
+    coverageRatio: 1,
+    actualCostUsd: 1.25,
+    noCacheCostUsd: 1.5,
+    savingsUsd: 0.25,
+    savingsRate: 0.25 / 1.5,
+    cacheReadTokens: 300,
+    cacheCreationTokens: 100,
+    isComplete: true,
+  },
   costPerCall: 1.25 / 12,
   avgLatencyMs: 250,
   latencySamples: 12,
@@ -219,6 +234,21 @@ const createHeadlineMetrics = (
   costUsdRaw: 1.25,
   costUsd: 1.25,
   pricedCalls: 12,
+  pricedTotalTokens: 1200,
+  blendedCostPer1M: (1.25 * 1_000_000) / 1200,
+  isCompletePricing: true,
+  cacheEconomics: {
+    simCalls: 12,
+    totalCalls: 12,
+    coverageRatio: 1,
+    actualCostUsd: 1.25,
+    noCacheCostUsd: 1.5,
+    savingsUsd: 0.25,
+    savingsRate: 0.25 / 1.5,
+    cacheReadTokens: 300,
+    cacheCreationTokens: 100,
+    isComplete: true,
+  },
   pricedRatio: 1,
   isPartialPricing: false,
   pricingUnavailable: false,
@@ -1981,5 +2011,58 @@ describe('UsageAnalyticsPage', () => {
     expect(
       renderer.root.findAllByProps({ 'data-testid': 'cost-attribution-waterfall-panel' })
     ).toHaveLength(0);
+  });
+
+  it('opens and live-updates EntityDetailDrawer for visible sibling entities from workbenchRankings when a model filter is active', () => {
+    const baseState = createUsageState();
+    const baseModel = baseState.rankings.models[0];
+    const modelA = { ...baseModel, id: 'gpt-4o', rawKey: 'gpt-4o', filterValue: 'gpt-4o', label: 'gpt-4o', calls: 12 };
+    const siblingB = {
+      ...baseModel,
+      id: 'claude-sonnet-4',
+      rawKey: 'claude-sonnet-4',
+      filterValue: 'claude-sonnet-4',
+      label: 'claude-sonnet-4',
+      calls: 25,
+      costUsd: 2.5,
+      costUsdRaw: 2.5,
+    };
+    const updatedSiblingB = { ...siblingB, calls: 40, costUsd: 4.0, costUsdRaw: 4.0 };
+
+    mocks.usageState = createUsageState({
+      focusHint: 'models',
+      filters: { ...baseState.filters, model: 'gpt-4o' },
+      rankings: {
+        ...baseState.rankings,
+        models: [modelA],
+      },
+      workbenchRankings: {
+        ...baseState.rankings,
+        models: [modelA, siblingB],
+      },
+    });
+    const renderer = renderPage();
+    clickHostButton(renderer.root.findByProps({ 'data-testid': 'inspect-model-claude-sonnet-4' }));
+    const drawer = renderer.root.findByProps({ 'data-testid': 'entity-detail-drawer' });
+    expect(getText(drawer)).toContain('claude-sonnet-4');
+    expect(getText(drawer)).toContain('25');
+
+    // Live refresh of workbenchRankings updates the open drawer in place without stale metrics.
+    mocks.usageState = createUsageState({
+      focusHint: 'models',
+      filters: { ...baseState.filters, model: 'gpt-4o' },
+      rankings: {
+        ...baseState.rankings,
+        models: [modelA],
+      },
+      workbenchRankings: {
+        ...baseState.rankings,
+        models: [modelA, updatedSiblingB],
+      },
+    });
+    act(() => {
+      renderer.update(<UsageAnalyticsPage />);
+    });
+    expect(getText(renderer.root.findByProps({ 'data-testid': 'entity-detail-drawer' }))).toContain('40');
   });
 });

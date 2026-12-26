@@ -154,7 +154,7 @@ export function InsightsTab({ usage, onInspectEntity }: InsightsTabProps) {
 
   const handleInspectCubeEntity = useCallback(
     (row: CubeEntityRow) => {
-      onInspectEntity({ kind: 'cube', row });
+      onInspectEntity({ kind: 'cube', row, source: 'workbench' });
     },
     [onInspectEntity]
   );
@@ -325,6 +325,7 @@ export function InsightsTab({ usage, onInspectEntity }: InsightsTabProps) {
           onAnatomyScopeChange={usage.setAnatomyScope}
           modelRows={usage.rankings.models}
           providerRows={usage.rankings.providers}
+            onOpenEfficiencyTab={() => usage.setActiveTab('efficiency')}
           latencyBucketRange={latencyBucketRange}
         />
       </div>

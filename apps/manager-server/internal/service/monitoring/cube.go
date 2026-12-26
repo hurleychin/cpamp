@@ -44,30 +44,34 @@ var ErrCubeRowLimitExceeded = errors.New("analytics cube row limit exceeded")
 var ErrAnalyticsQueryLimitExceeded = errors.New("analytics query exceeds work limits; narrow the time range or filters")
 
 var AnalyticsCubeColumns = []string{
-	"bucket_ms",             // 0
-	"model_idx",             // 1
-	"provider_idx",          // 2
-	"api_key_idx",           // 3
-	"credential_idx",        // 4
-	"failed",                // 5
-	"calls",                 // 6
-	"input_tokens",          // 7
-	"output_tokens",         // 8
-	"reasoning_tokens",      // 9
-	"uncached_input_tokens", // 10
-	"cache_read_tokens",     // 11
-	"cache_creation_tokens", // 12
-	"regular_output_tokens", // 13
-	"total_tokens",          // 14
-	"cost_usd",              // 15
-	"priced_calls",          // 16
-	"latency_sum_ms",        // 17
-	"latency_samples",       // 18
-	"ttft_sum_ms",           // 19
-	"ttft_samples",          // 20
-	"stream_calls",          // 21
-	"stream_output_tokens",  // 22
-	"stream_decode_ms_sum",  // 23
+	"bucket_ms",                   // 0
+	"model_idx",                   // 1
+	"provider_idx",                // 2
+	"api_key_idx",                 // 3
+	"credential_idx",              // 4
+	"failed",                      // 5
+	"calls",                       // 6
+	"input_tokens",                // 7
+	"output_tokens",               // 8
+	"reasoning_tokens",            // 9
+	"uncached_input_tokens",       // 10
+	"cache_read_tokens",           // 11
+	"cache_creation_tokens",       // 12
+	"regular_output_tokens",       // 13
+	"total_tokens",                // 14
+	"cost_usd",                    // 15
+	"priced_calls",                // 16
+	"latency_sum_ms",              // 17
+	"latency_samples",             // 18
+	"ttft_sum_ms",                 // 19
+	"ttft_samples",                // 20
+	"stream_calls",                // 21
+	"stream_output_tokens",        // 22
+	"stream_decode_ms_sum",        // 23
+	"priced_total_tokens",         // 24
+	"cache_sim_calls",             // 25
+	"cache_sim_actual_cost_usd",   // 26
+	"cache_sim_no_cache_cost_usd", // 27
 }
 
 type AnalyticsCubeRequest struct {
@@ -205,25 +209,29 @@ type cubeAggKey struct {
 }
 
 type cubeAggRow struct {
-	key                 cubeAggKey
-	calls               int64
-	inputTokens         int64
-	outputTokens        int64
-	reasoningTokens     int64
-	uncachedInputTokens int64
-	cacheReadTokens     int64
-	cacheCreationTokens int64
-	regularOutputTokens int64
-	totalTokens         int64
-	costUSD             float64
-	pricedCalls         int64
-	latencySumMS        int64
-	latencySamples      int64
-	ttftSumMS           int64
-	ttftSamples         int64
-	streamCalls         int64
-	streamOutputTokens  int64
-	streamDecodeMSSum   int64
+	key                    cubeAggKey
+	calls                  int64
+	inputTokens            int64
+	outputTokens           int64
+	reasoningTokens        int64
+	uncachedInputTokens    int64
+	cacheReadTokens        int64
+	cacheCreationTokens    int64
+	regularOutputTokens    int64
+	totalTokens            int64
+	costUSD                float64
+	pricedCalls            int64
+	pricedTotalTokens      int64
+	cacheSimCalls          int64
+	cacheSimActualCostUSD  float64
+	cacheSimNoCacheCostUSD float64
+	latencySumMS           int64
+	latencySamples         int64
+	ttftSumMS              int64
+	ttftSamples            int64
+	streamCalls            int64
+	streamOutputTokens     int64
+	streamDecodeMSSum      int64
 }
 
 func (s *Service) AnalyticsCube(ctx context.Context, req AnalyticsCubeRequest) (*AnalyticsCubeResponse, error) {
@@ -395,6 +403,13 @@ func (s *Service) resolveCubePartialEdgesTx(
 	return cubeFromMS, cubeToMS, rawEdgeRanges, partialEdgeAggregated, nil
 }
 
+// Work-budget caps for optional per-event cache-simulation provenance checks
+// when serving from the materialized hourly cube without DB schema changes.
+var (
+	cubeCacheSimProvenanceRawEventBudget int64 = 50_000
+	cubeCacheSimProvenanceKeyLimit             = 2048
+)
+
 func (s *Service) loadCubeWindow(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -476,6 +491,88 @@ func (s *Service) loadCubeWindow(
 					}
 				}
 				historicalBandingPartial = cubeRes.Coverage.HistoricalBandingPartial
+				if !summaryOnly && !pricingUnavailableBySnapshot && len(sourceRows) > 0 {
+					hasUnverifiedCubeRows := false
+					if rawCoverage.Incomplete || (rawCoverage.RawDeletedEventCount > 0 && (rawCoverage.MinDeletedTimestampMS <= 0 || rawCoverage.MaxDeletedTimestampMS <= 0)) {
+						for i := range sourceRows {
+							sourceRows[i].HasInvalidCacheSimEvent = true
+						}
+					} else if rawCoverage.RawDeletedEventCount > 0 {
+						for i := range sourceRows {
+							bucketStart := sourceRows[i].BucketMS
+							bucketEnd := bucketStart + cubeHourMS
+							if bucketStart <= rawCoverage.MaxDeletedTimestampMS && bucketEnd > rawCoverage.MinDeletedTimestampMS {
+								sourceRows[i].HasInvalidCacheSimEvent = true
+							} else {
+								hasUnverifiedCubeRows = true
+							}
+						}
+					} else {
+						hasUnverifiedCubeRows = true
+					}
+					if hasUnverifiedCubeRows {
+						scanFromMS := floorCubeHourMS(cubeFromMS)
+						scanToMS := ceilCubeHourMS(cubeToMS)
+						budgetExceeded := cubeCacheSimProvenanceRawEventBudget <= 0
+						if !budgetExceeded {
+							if scanFromMS == fromMS && scanToMS == toMS {
+								// RawCoverageTx (deleted > 0) and line 429 (deleted == 0) already populated RawEventCount.
+								budgetExceeded = rawCoverage.RawEventCount > cubeCacheSimProvenanceRawEventBudget
+							} else {
+								exceeded, probeErr := usageeventrepo.ExceedsRawEventBudgetTx(ctx, tx, scanFromMS, scanToMS, cubeCacheSimProvenanceRawEventBudget)
+								if probeErr != nil {
+									if ctx.Err() != nil {
+										return cubeWindowResult{}, probeErr
+									}
+									budgetExceeded = true
+								} else {
+									budgetExceeded = exceeded
+								}
+							}
+						}
+						if budgetExceeded {
+							for i := range sourceRows {
+								sourceRows[i].HasInvalidCacheSimEvent = true
+							}
+						} else {
+							provenanceFilter := filter
+							provenanceFilter.FromMS = scanFromMS
+							provenanceFilter.ToMS = scanToMS
+							provenanceFilter.AggregateRowLimit = 0
+							taintedKeys, overflow, taintErr := usageeventrepo.QueryInvalidCacheSimKeysTx(ctx, tx, provenanceFilter, cubeCacheSimProvenanceKeyLimit)
+							if taintErr != nil {
+								if ctx.Err() != nil {
+									return cubeWindowResult{}, taintErr
+								}
+								overflow = true
+							}
+							if overflow {
+								for i := range sourceRows {
+									sourceRows[i].HasInvalidCacheSimEvent = true
+								}
+							} else if len(taintedKeys) > 0 {
+								for i := range sourceRows {
+									if sourceRows[i].HasInvalidCacheSimEvent {
+										continue
+									}
+									key := usageeventrepo.InvalidCacheSimKey{
+										BucketMS:         sourceRows[i].BucketMS,
+										AnalyticsModel:   sourceRows[i].AnalyticsModel,
+										BillingModel:     sourceRows[i].BillingModel,
+										ServiceTier:      sourceRows[i].ServiceTier,
+										Provider:         sourceRows[i].Provider,
+										APIKeyHash:       sourceRows[i].APIKeyHash,
+										AuthFileSnapshot: sourceRows[i].AuthFileSnapshot,
+										Failed:           sourceRows[i].Failed,
+									}
+									if _, bad := taintedKeys[key]; bad {
+										sourceRows[i].HasInvalidCacheSimEvent = true
+									}
+								}
+							}
+						}
+					}
+				}
 				for _, edgeRange := range rawEdgeRanges {
 					rawFilter := filter
 					rawFilter.FromMS, rawFilter.ToMS = edgeRange.fromMS, edgeRange.toMS
@@ -593,41 +690,52 @@ func encodeCubeRows(
 		if err := ctx.Err(); err != nil {
 			return encodedCubePayload{}, err
 		}
-		costUSD := 0.0
-		var pricedCalls int64
+		var costUSD, cacheSimActualCostUSD, cacheSimNoCacheCostUSD float64
+		var pricedCalls, pricedTotalTokens, cacheSimCalls int64
 		if !pricingUnavailableBySnapshot {
-			cost, matched := pricing.CostForModelCandidatesWithServiceTierMatched(
-				[]string{row.BillingModel, row.AnalyticsModel},
-				row.ServiceTier,
-				pricing.ModelTokens{
-					PricingModel:            row.PricingModel,
-					ContextThresholdTokens:  row.ContextThresholdTokens,
-					InputTokens:             row.NormalizedTotalInputTokens,
-					OutputTokens:            row.OutputTokens,
-					ReasoningTokens:         row.ReasoningTokens,
-					CachedTokens:            row.CachedTokens,
-					CacheReadTokens:         row.CacheReadTokens,
-					CacheCreationTokens:     row.CacheCreationTokens,
-					LongInputTokens:         row.LongInputTokens,
-					LongOutputTokens:        row.LongOutputTokens,
-					LongCachedTokens:        row.LongCachedTokens,
-					LongCacheReadTokens:     row.LongCacheReadTokens,
-					LongCacheCreationTokens: row.LongCacheCreationTokens,
-				},
-				prices,
-			)
+			models := []string{row.BillingModel, row.AnalyticsModel}
+			tokens := pricing.ModelTokens{
+				PricingModel:            row.PricingModel,
+				ContextThresholdTokens:  row.ContextThresholdTokens,
+				InputTokens:             row.NormalizedTotalInputTokens,
+				OutputTokens:            row.OutputTokens,
+				ReasoningTokens:         row.ReasoningTokens,
+				CachedTokens:            row.CachedTokens,
+				CacheReadTokens:         row.CacheReadTokens,
+				CacheCreationTokens:     row.CacheCreationTokens,
+				LongInputTokens:         row.LongInputTokens,
+				LongOutputTokens:        row.LongOutputTokens,
+				LongCachedTokens:        row.LongCachedTokens,
+				LongCacheReadTokens:     row.LongCacheReadTokens,
+				LongCacheCreationTokens: row.LongCacheCreationTokens,
+			}
+			cost, matched := pricing.CostForModelCandidatesWithServiceTierMatched(models, row.ServiceTier, tokens, prices)
 			if matched {
 				costUSD = cost
 				pricedCalls = row.Calls
+				pricedTotalTokens = row.TotalTokens
+				if !row.HasInvalidCacheSimEvent &&
+					cubeRowHasConsistentNormalizedInput(row) &&
+					(!historicalBandingPartial || !pricing.ModelHasContextTierPricing(models, row.PricingModel, prices)) {
+					if noCacheCost, ok := pricing.NoCacheCostForModelCandidatesWithServiceTierMatched(models, row.ServiceTier, tokens, prices); ok {
+						cacheSimCalls = row.Calls
+						cacheSimActualCostUSD = cost
+						cacheSimNoCacheCostUSD = noCacheCost
+					}
+				}
 			}
 		}
 		totalRequests += row.Calls
 		pricedRequests += pricedCalls
 		pricedRows[i] = cubeSourceEvaluatedRow{
-			row:                 row,
-			costUSD:             costUSD,
-			pricedCalls:         pricedCalls,
-			regularOutputTokens: cubeRegularOutputTokens(row.BillingModel, row.AnalyticsModel, row.Provider, row.OutputTokens, row.ReasoningTokens),
+			row:                    row,
+			costUSD:                costUSD,
+			pricedCalls:            pricedCalls,
+			pricedTotalTokens:      pricedTotalTokens,
+			cacheSimCalls:          cacheSimCalls,
+			cacheSimActualCostUSD:  cacheSimActualCostUSD,
+			cacheSimNoCacheCostUSD: cacheSimNoCacheCostUSD,
+			regularOutputTokens:    cubeRegularOutputTokens(row.BillingModel, row.AnalyticsModel, row.Provider, row.OutputTokens, row.ReasoningTokens),
 		}
 	}
 
@@ -690,11 +798,49 @@ func encodeCubeRows(
 	}, nil
 }
 
+// cubeRowHasConsistentNormalizedInput verifies that every event folded into the
+// cube row preserved exact normalized input conservation:
+//
+//	NormalizedUncachedInputTokens + NormalizedCacheReadTokens + NormalizedCacheCreationTokens == NormalizedTotalInputTokens
+//
+// Because NormalizeCacheAccounting produces non-negative deficits
+// (uncached + cache_read + cache_creation - total >= 0, strictly > 0 whenever
+// cache_read + cache_creation exceeds included input_tokens), a malformed
+// included-cache event cannot be masked by valid uncached events in the same
+// aggregate bucket.
+func cubeRowHasConsistentNormalizedInput(row usagecube.Row) bool {
+	if row.NormalizedUncachedInputTokens < 0 ||
+		row.NormalizedTotalInputTokens < 0 ||
+		row.NormalizedCacheReadTokens < 0 ||
+		row.NormalizedCacheCreationTokens < 0 ||
+		row.CachedTokens < 0 ||
+		row.CacheReadTokens < 0 ||
+		row.CacheCreationTokens < 0 {
+		return false
+	}
+	if row.NormalizedCacheReadTokens != row.CachedTokens+row.CacheReadTokens ||
+		row.NormalizedCacheCreationTokens != row.CacheCreationTokens {
+		return false
+	}
+	if row.NormalizedUncachedInputTokens > row.NormalizedTotalInputTokens {
+		return false
+	}
+	rem := row.NormalizedTotalInputTokens - row.NormalizedUncachedInputTokens
+	if row.NormalizedCacheReadTokens > rem {
+		return false
+	}
+	return rem-row.NormalizedCacheReadTokens == row.NormalizedCacheCreationTokens
+}
+
 type cubeSourceEvaluatedRow struct {
-	row                 usagecube.Row
-	costUSD             float64
-	pricedCalls         int64
-	regularOutputTokens int64
+	row                    usagecube.Row
+	costUSD                float64
+	pricedCalls            int64
+	pricedTotalTokens      int64
+	cacheSimCalls          int64
+	cacheSimActualCostUSD  float64
+	cacheSimNoCacheCostUSD float64
+	regularOutputTokens    int64
 }
 
 func summarizeCubeForGranularity(
@@ -880,6 +1026,10 @@ func groupCubeForGranularity(
 		agg.totalTokens += r.TotalTokens
 		agg.costUSD += ev.costUSD
 		agg.pricedCalls += ev.pricedCalls
+		agg.pricedTotalTokens += ev.pricedTotalTokens
+		agg.cacheSimCalls += ev.cacheSimCalls
+		agg.cacheSimActualCostUSD += ev.cacheSimActualCostUSD
+		agg.cacheSimNoCacheCostUSD += ev.cacheSimNoCacheCostUSD
 		agg.latencySumMS += r.LatencySumMS
 		agg.latencySamples += r.LatencySamples
 		agg.ttftSumMS += r.TTFTSumMS
@@ -954,6 +1104,14 @@ func materializeCubeRows(
 	rows := make([][]any, 0, len(aggList))
 	for _, agg := range aggList {
 		costUSD := agg.costUSD
+		pricedTotalTokens := agg.pricedTotalTokens
+		cacheSimActualCostUSD, cacheSimNoCacheCostUSD := agg.cacheSimActualCostUSD, agg.cacheSimNoCacheCostUSD
+		if agg.pricedCalls == 0 {
+			pricedTotalTokens = 0
+		}
+		if agg.cacheSimCalls == 0 {
+			cacheSimActualCostUSD, cacheSimNoCacheCostUSD = 0, 0
+		}
 		if agg.pricedCalls == 0 {
 			costUSD = 0
 		}
@@ -982,6 +1140,10 @@ func materializeCubeRows(
 			agg.streamCalls,
 			agg.streamOutputTokens,
 			agg.streamDecodeMSSum,
+			pricedTotalTokens,
+			agg.cacheSimCalls,
+			cacheSimActualCostUSD,
+			cacheSimNoCacheCostUSD,
 		})
 	}
 

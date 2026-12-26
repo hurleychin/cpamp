@@ -205,40 +205,85 @@ func CostForModelCandidatesWithServiceTier(modelNames []string, serviceTier stri
 // CostForModelCandidatesWithServiceTier and reports whether any candidate or
 // built-in model price matched.
 func CostForModelCandidatesWithServiceTierMatched(modelNames []string, serviceTier string, tokens ModelTokens, prices map[string]model.ModelPrice) (float64, bool) {
-	seen := map[string]bool{}
-	candidates := make([]string, 0, len(modelNames))
-	for _, modelName := range modelNames {
-		modelName = strings.TrimSpace(modelName)
-		if modelName == "" || seen[modelName] {
-			continue
-		}
-		seen[modelName] = true
-		candidates = append(candidates, modelName)
+	behaviorModel, price, matched := resolveCandidatePrice(modelNames, tokens.PricingModel, prices)
+	if !matched {
+		return 0, false
 	}
+	return costForPriceWithServiceTier(behaviorModel, serviceTier, tokens, price), true
+}
+
+// NoCacheCostForModelCandidatesWithServiceTierMatched simulates the same usage
+// without cache buckets, rejecting invalid token counts or overlapping buckets.
+func NoCacheCostForModelCandidatesWithServiceTierMatched(modelNames []string, serviceTier string, tokens ModelTokens, prices map[string]model.ModelPrice) (float64, bool) {
+	if tokens.InputTokens < 0 || tokens.OutputTokens < 0 || tokens.ReasoningTokens < 0 ||
+		tokens.CachedTokens < 0 || tokens.CacheReadTokens < 0 || tokens.CacheCreationTokens < 0 ||
+		tokens.LongInputTokens < 0 || tokens.LongOutputTokens < 0 || tokens.LongCachedTokens < 0 ||
+		tokens.LongCacheReadTokens < 0 || tokens.LongCacheCreationTokens < 0 {
+		return 0, false
+	}
+	if tokens.LongInputTokens > tokens.InputTokens ||
+		tokens.LongOutputTokens > tokens.OutputTokens ||
+		tokens.LongCachedTokens > tokens.CachedTokens ||
+		tokens.LongCacheReadTokens > tokens.CacheReadTokens ||
+		tokens.LongCacheCreationTokens > tokens.CacheCreationTokens {
+		return 0, false
+	}
+	shortInput := tokens.InputTokens - tokens.LongInputTokens
+	shortCached := tokens.CachedTokens - tokens.LongCachedTokens
+	shortCacheRead := tokens.CacheReadTokens - tokens.LongCacheReadTokens
+	shortCacheCreation := tokens.CacheCreationTokens - tokens.LongCacheCreationTokens
+	// Subtraction avoids overflow when validating sums of non-negative counts.
+	if tokens.CachedTokens > tokens.InputTokens || tokens.CacheReadTokens > tokens.InputTokens-tokens.CachedTokens ||
+		tokens.CacheCreationTokens > tokens.InputTokens-tokens.CachedTokens-tokens.CacheReadTokens ||
+		tokens.LongCachedTokens > tokens.LongInputTokens || tokens.LongCacheReadTokens > tokens.LongInputTokens-tokens.LongCachedTokens ||
+		tokens.LongCacheCreationTokens > tokens.LongInputTokens-tokens.LongCachedTokens-tokens.LongCacheReadTokens ||
+		shortCached > shortInput || shortCacheRead > shortInput-shortCached ||
+		shortCacheCreation > shortInput-shortCached-shortCacheRead {
+		return 0, false
+	}
+	tokens.CachedTokens = 0
+	tokens.CacheReadTokens = 0
+	tokens.CacheCreationTokens = 0
+	tokens.LongCachedTokens = 0
+	tokens.LongCacheReadTokens = 0
+	tokens.LongCacheCreationTokens = 0
+	return CostForModelCandidatesWithServiceTierMatched(modelNames, serviceTier, tokens, prices)
+}
+
+// ModelHasContextTierPricing reports whether the selected price or billing
+// behavior uses context-dependent rates.
+func ModelHasContextTierPricing(modelNames []string, pricingModel string, prices map[string]model.ModelPrice) bool {
+	behaviorModel, price, matched := resolveCandidatePrice(modelNames, pricingModel, prices)
+	return matched && (len(price.ContextTiers) > 0 || supportsLongContextPremium(behaviorModel))
+}
+
+func resolveCandidatePrice(modelNames []string, pricingModel string, prices map[string]model.ModelPrice) (string, model.ModelPrice, bool) {
 	behaviorModel := ""
-	if len(candidates) > 0 {
-		behaviorModel = candidates[0]
-	}
-	if pricingModel := strings.TrimSpace(tokens.PricingModel); pricingModel != "" {
-		if price, ok := prices[pricingModel]; ok {
-			return costForPriceWithServiceTier(behaviorModel, serviceTier, tokens, price), true
+	for _, name := range modelNames {
+		if behaviorModel = strings.TrimSpace(name); behaviorModel != "" {
+			break
 		}
 	}
-	for _, modelName := range candidates {
-		price, ok := prices[modelName]
-		if !ok {
-			continue
+	if name := strings.TrimSpace(pricingModel); name != "" {
+		if price, ok := prices[name]; ok {
+			return behaviorModel, price, true
 		}
-		return costForPriceWithServiceTier(behaviorModel, serviceTier, tokens, price), true
 	}
-	for _, modelName := range candidates {
-		price, ok := officialGPT56Price(modelName)
-		if !ok {
-			continue
+	for _, name := range modelNames {
+		if name = strings.TrimSpace(name); name != "" {
+			if price, ok := prices[name]; ok {
+				return behaviorModel, price, true
+			}
 		}
-		return costForPriceWithServiceTier(behaviorModel, serviceTier, tokens, price), true
 	}
-	return 0, false
+	for _, name := range modelNames {
+		if name = strings.TrimSpace(name); name != "" {
+			if price, ok := officialGPT56Price(name); ok {
+				return behaviorModel, price, true
+			}
+		}
+	}
+	return behaviorModel, model.ModelPrice{}, false
 }
 
 // SumCost folds CostForModel over a slice of (model, tokens) tuples.

@@ -33,6 +33,7 @@ export interface OverviewBreakdownStripProps {
   modelRows: CubeEntityRow[];
   providerRows: CubeEntityRow[];
   latencyBucketRange?: LatencyBucketRangeSummary | null;
+  onOpenEfficiencyTab?: () => void;
 }
 
 const MAX_NAMED_SEGMENTS = 4;
@@ -102,6 +103,7 @@ export function OverviewBreakdownStrip({
   modelRows,
   providerRows,
   latencyBucketRange,
+  onOpenEfficiencyTab,
 }: OverviewBreakdownStripProps) {
   const { t } = useTranslation();
   const [costDim, setCostDim] = useState<BreakdownDimension>('model');
@@ -200,6 +202,30 @@ export function OverviewBreakdownStrip({
   const isHighlighted = (key: string): string | undefined =>
     activeKey === key ? 'true' : undefined;
 
+  const cacheEcon = metrics.cacheEconomics;
+  const cacheSavingsLabel = useMemo(() => {
+    if (
+      metrics.pricingUnavailable ||
+      !cacheEcon ||
+      cacheEcon.simCalls <= 0 ||
+      cacheEcon.savingsUsd === null ||
+      Math.abs(cacheEcon.savingsUsd) < 0.005
+    ) {
+      return null;
+    }
+    if (cacheEcon.savingsUsd > 0) {
+      const rateText =
+        cacheEcon.savingsRate !== null ? `-${(cacheEcon.savingsRate * 100).toFixed(1)}%` : '';
+      return t('usage_analytics.efficiency_anatomy_savings_link', {
+        amount: formatUsageUsd(cacheEcon.savingsUsd),
+        rate: rateText || '—',
+      });
+    }
+    return t('usage_analytics.efficiency_anatomy_surcharge_link', {
+      amount: `+${formatUsageUsd(Math.abs(cacheEcon.savingsUsd))}`,
+    });
+  }, [cacheEcon, metrics.pricingUnavailable, t]);
+
   // Tab 2: Tokens -> TokenAnatomyStrip (unified 36px visual stage + 5-column stat grid)
   if (activeMetric === 'tokens') {
     return (
@@ -207,6 +233,8 @@ export function OverviewBreakdownStrip({
         anatomy={anatomy}
         scope={anatomyScope}
         onScopeChange={onAnatomyScopeChange}
+        cacheSavingsLabel={cacheSavingsLabel}
+        onOpenEfficiencyTab={onOpenEfficiencyTab}
         embedded
       />
     );
@@ -248,6 +276,16 @@ export function OverviewBreakdownStrip({
               <span className={styles.anatomyStatPill}>
                 {t('usage_analytics.breakdown_priced_coverage')}: <strong>{coverageText}</strong>
               </span>
+              {cacheSavingsLabel && onOpenEfficiencyTab ? (
+                <button
+                  type="button"
+                  className={styles.anatomyActionLink}
+                  data-testid="overview-cache-savings-link"
+                  onClick={onOpenEfficiencyTab}
+                >
+                  {cacheSavingsLabel}
+                </button>
+              ) : null}
             </div>
             <SegmentedTabs
               ariaLabel={t('usage_analytics.breakdown_dimension_aria')}

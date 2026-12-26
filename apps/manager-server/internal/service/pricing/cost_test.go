@@ -668,3 +668,83 @@ func TestGeminiReasoningTokensBilledAtOutputRate(t *testing.T) {
 		t.Fatalf("claude cost = %v, want 10.5", claudeCost)
 	}
 }
+
+func TestNoCacheCostPreservesPricingBehavior(t *testing.T) {
+	tests := []struct {
+		name, billing, tier string
+		price               model.ModelPrice
+		tokens              ModelTokens
+		actual, noCache     float64
+	}{
+		{"read discount", "claude", "", model.ModelPrice{Prompt: 2, CacheRead: 1}, ModelTokens{InputTokens: 1_000_000, CacheReadTokens: 400_000}, 1.6, 2},
+		{"creation surcharge", "claude", "", model.ModelPrice{Prompt: 2, CacheRead: 1, CacheCreation: 4}, ModelTokens{InputTokens: 1_000_000, CacheReadTokens: 100_000, CacheCreationTokens: 300_000}, 2.5, 2},
+		{"context tier", "tiered", "", model.ModelPrice{Prompt: 1, ContextTiers: []model.ModelPriceContextTier{{ThresholdTokens: 100, Prompt: 3, PromptConfigured: true}}}, ModelTokens{ContextThresholdTokens: 100, InputTokens: 1_000_000, CacheReadTokens: 500_000}, 1.65, 3},
+		{"legacy long context", "gpt-5.5", "", model.ModelPrice{Prompt: 5, CacheRead: 1}, ModelTokens{InputTokens: 400_000, LongInputTokens: 300_000, CacheReadTokens: 100_000, LongCacheReadTokens: 100_000}, 2.7, 3.5},
+		{"service multiplier", "gpt-5.5", "priority", model.ModelPrice{Prompt: 5, CacheRead: 1}, ModelTokens{InputTokens: 1_000_000, CacheReadTokens: 200_000}, 10.5, 12.5},
+		{"gemini reasoning", "gemini-2.5-pro", "", model.ModelPrice{Prompt: 2, Completion: 10, CacheRead: 1}, ModelTokens{InputTokens: 1_000_000, CacheReadTokens: 500_000, OutputTokens: 100_000, ReasoningTokens: 200_000}, 4.5, 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			models := []string{tt.billing}
+			prices := map[string]model.ModelPrice{tt.billing: tt.price}
+			actual, matched := CostForModelCandidatesWithServiceTierMatched(models, tt.tier, tt.tokens, prices)
+			noCache, ok := NoCacheCostForModelCandidatesWithServiceTierMatched(models, tt.tier, tt.tokens, prices)
+			if !matched || !ok || math.Abs(actual-tt.actual) > 1e-9 || math.Abs(noCache-tt.noCache) > 1e-9 {
+				t.Fatalf("actual=%v matched=%v no-cache=%v ok=%v; want %v and %v", actual, matched, noCache, ok, tt.actual, tt.noCache)
+			}
+		})
+	}
+}
+
+func TestNoCacheCostRejectsInvalidTokens(t *testing.T) {
+	prices := map[string]model.ModelPrice{"model": {Prompt: 1}}
+	tests := []ModelTokens{
+		{InputTokens: 5, CachedTokens: 3, CacheReadTokens: 2, CacheCreationTokens: 1},
+		{InputTokens: 10, LongInputTokens: 5, LongCachedTokens: 3, LongCacheReadTokens: 2, LongCacheCreationTokens: 1},
+		{InputTokens: 1, OutputTokens: -1},
+		{InputTokens: 1, ReasoningTokens: -1},
+		{InputTokens: 1, LongOutputTokens: -1},
+		{InputTokens: 1, CacheReadTokens: -1},
+		{InputTokens: 1, LongCacheCreationTokens: -1},
+		{InputTokens: 1<<63 - 1, CachedTokens: 1<<63 - 1, CacheReadTokens: 1},
+		// Short-context remainder invalid (shortInput=20k < shortCacheRead=25k) even though total 300k >= 25k.
+		{InputTokens: 300_000, LongInputTokens: 280_000, CacheReadTokens: 25_000, LongCacheReadTokens: 0},
+		// Long-context subset exceeds total bucket.
+		{InputTokens: 100, LongInputTokens: 120},
+		{InputTokens: 100, OutputTokens: 10, LongOutputTokens: 11},
+		{InputTokens: 100, LongInputTokens: 50, CacheReadTokens: 10, LongCacheReadTokens: 15},
+	}
+	for _, tokens := range tests {
+		if cost, ok := NoCacheCostForModelCandidatesWithServiceTierMatched([]string{"model"}, "", tokens, prices); ok || cost != 0 {
+			t.Errorf("tokens=%+v: got (%v, %v), want (0, false)", tokens, cost, ok)
+		}
+	}
+	if cost, ok := NoCacheCostForModelCandidatesWithServiceTierMatched([]string{"missing"}, "", ModelTokens{}, prices); ok || cost != 0 {
+		t.Errorf("unmatched got (%v, %v)", cost, ok)
+	}
+}
+
+func TestModelHasContextTierPricingUsesSelectedPrice(t *testing.T) {
+	prices := map[string]model.ModelPrice{
+		"tiered": {ContextTiers: []model.ModelPriceContextTier{{ThresholdTokens: 100}}},
+		"plain":  {},
+	}
+	tests := []struct {
+		models       []string
+		pricingModel string
+		want         bool
+	}{
+		{[]string{"unknown", "tiered"}, "", true},
+		{[]string{"tiered"}, "plain", false},
+		{[]string{"plain"}, "tiered", true},
+		{[]string{"gpt-5.5", "plain"}, "", true},
+		{[]string{"plain", "gpt-5.6"}, "", false},
+		{[]string{"gpt-5.6-sol"}, "", true},
+		{[]string{"unknown"}, "", false},
+	}
+	for _, tt := range tests {
+		if got := ModelHasContextTierPricing(tt.models, tt.pricingModel, prices); got != tt.want {
+			t.Errorf("models=%v pricing=%q got %v want %v", tt.models, tt.pricingModel, got, tt.want)
+		}
+	}
+}

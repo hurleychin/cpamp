@@ -462,11 +462,13 @@ export function SankeyFlowChart({
         className={`${styles.panelCard} ${styles.insightsPanelCard} ${styles.sankeyCard}`}
         data-testid="sankey-flow-card"
       >
-        <div className={`${styles.panelHeader} ${styles.sankeyHeader}`}>
-          <div className={styles.sankeyTitleRow}>
+        <div className={styles.panelHeader}>
+          <div className={styles.panelTitleGroup}>
             <h2 className={styles.panelTitle}>{t('usage_analytics.sankey_title')}</h2>
           </div>
-          <span className={styles.sankeyMetricTag}>{metricBadgeLabel}</span>
+          <div className={styles.panelActions}>
+            <span className={styles.sankeyMetricTag}>{metricBadgeLabel}</span>
+          </div>
         </div>
         <EmptyState
           variant="canvas"
@@ -485,19 +487,11 @@ export function SankeyFlowChart({
       className={`${styles.panelCard} ${styles.insightsPanelCard} ${styles.sankeyCard}`}
       data-testid="sankey-flow-card"
     >
-      <div className={`${styles.panelHeader} ${styles.sankeyHeader}`}>
-        <div className={styles.sankeyTitleRow}>
+      <div className={styles.panelHeader}>
+        <div className={styles.panelTitleGroup}>
           <h2 className={styles.panelTitle}>{t('usage_analytics.sankey_title')}</h2>
-          {topMobileSummary ? (
-            <span className={styles.sankeyTopRoute} title={topMobileSummary}>
-              {topMobileSummary}
-            </span>
-          ) : null}
         </div>
-        <div className={styles.sankeyHeaderRight}>
-          <span className={styles.sankeyHeaderHint}>
-            {t('usage_analytics.sankey_subtitle')}
-          </span>
+        <div className={styles.panelActions}>
           <span className={styles.sankeyMetricTag}>{metricBadgeLabel}</span>
         </div>
       </div>

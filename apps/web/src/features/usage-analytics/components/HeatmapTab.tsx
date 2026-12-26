@@ -404,11 +404,6 @@ export function HeatmapTab({
           <div className={styles.panelHeader}>
             <div className={styles.panelTitleGroup}>
               <h2 className={styles.panelTitle}>{t('usage_analytics.heatmap_title')}</h2>
-              <p className={styles.panelSubtitle}>
-                {t('usage_analytics.heatmap_subtitle', {
-                  timeZone: displayTimeZone,
-                })}
-              </p>
             </div>
             <div className={styles.panelActions}>
               <SegmentedTabs<RhythmViewMode>

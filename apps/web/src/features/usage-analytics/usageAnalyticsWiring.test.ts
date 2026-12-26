@@ -10,11 +10,13 @@ import routesSource from '@/router/MainRoutes.tsx?raw';
 import pageSource from './UsageAnalyticsPage.tsx?raw';
 import chartThemeSource from './charts/chartTheme.ts?raw';
 import costAttributionWaterfallSource from './charts/CostAttributionWaterfall.tsx?raw';
+import costEfficiencyScatterChartSource from './charts/CostEfficiencyScatterChart.tsx?raw';
 import cubeTrendChartSource from './charts/CubeTrendChart.tsx?raw';
 import performanceChartSource from './charts/PerformanceChart.tsx?raw';
 import sankeyFlowChartSource from './charts/SankeyFlowChart.tsx?raw';
 import usageHeatmapChartSource from './charts/UsageHeatmapChart.tsx?raw';
 import toolbarSource from './components/AnalyticsFilterToolbar.tsx?raw';
+import efficiencyTabSource from './components/EfficiencyTab.tsx?raw';
 import entityBreakdownWorkbenchSource from './components/EntityBreakdownWorkbench.tsx?raw';
 import entityDetailDrawerSource from './components/EntityDetailDrawer.tsx?raw';
 import headlineMetricTilesSource from './components/HeadlineMetricTiles.tsx?raw';
@@ -145,6 +147,7 @@ describe('usage analytics app wiring', () => {
     expect(stabilityLanesPanelSource).toContain('escapeHtml(');
     expect(usageHeatmapChartSource).toContain('escapeHtml(');
     expect(costAttributionWaterfallSource).toContain('escapeHtml(');
+    expect(costEfficiencyScatterChartSource).toContain('escapeHtml(');
   });
   it('renders SankeyFlowChart as pure SVG without importing echarts', () => {
     expect(sankeyFlowChartSource).not.toContain('echarts');
@@ -161,6 +164,8 @@ describe('usage analytics app wiring', () => {
       performanceTabSource,
       performanceChartSource,
       costAttributionWaterfallSource,
+      costEfficiencyScatterChartSource,
+      efficiencyTabSource,
       costAttributionModelSource,
       modelProviderMatrixPanelSource,
       moversPanelSource,
@@ -184,6 +189,9 @@ describe('usage analytics app wiring', () => {
   it('keeps all usage_analytics i18n keys identical across en, zh-CN, zh-TW, and ru locales', () => {
     const enKeys = Object.keys(en.usage_analytics).sort();
     expect(enKeys).toContain('tab_insights');
+    expect(enKeys).toContain('tab_efficiency');
+    expect(enKeys).toContain('efficiency_strip_cache_savings');
+    expect(enKeys).toContain('efficiency_scatter_title');
     expect(enKeys).toContain('tab_performance');
     expect(enKeys).toContain('tab_stability');
     expect(enKeys).toContain('tab_rhythm');

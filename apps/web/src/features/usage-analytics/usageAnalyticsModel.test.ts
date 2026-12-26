@@ -3726,6 +3726,230 @@ describe('usage analytics CSV export', () => {
     expect(secondRow).not.toContain('0.000000');
   });
 
+  it('exports efficiency tab CSV with cost economics, negative savings, explicit $0, formula escaping, and pricingUnavailable masking', () => {
+    expect(buildCsvExportFilename('efficiency', 'this_month')).toBe(
+      'usage-analytics-efficiency-this_month.csv'
+    );
+    expect(buildCsvExportFilename('cost' as unknown as 'efficiency', '7d')).toBe(
+      'usage-analytics-efficiency-7d.csv'
+    );
+
+    const baseAnatomy = {
+      cacheRead: 0,
+      cacheWrite: 0,
+      uncachedInput: 0,
+      regularOutput: 0,
+      reasoningOutput: 0,
+      totalWithCache: 0,
+      netTokens: 0,
+      cacheHitRate: 0,
+      reasoningShare: 0,
+      segments: [],
+    };
+    const makeEntity = (overrides: Record<string, unknown> = {}) =>
+      ({
+        id: 'm1',
+        dimension: 'model',
+        rawKey: 'm1',
+        label: '=model-alpha',
+        filterValue: 'm1',
+        canDrill: true,
+        calls: 10,
+        successCalls: 10,
+        failedCalls: 0,
+        successRate: 1,
+        totalTokens: 2_000_000,
+        inputTokens: 1_500_000,
+        outputTokens: 500_000,
+        reasoningTokens: 0,
+        uncachedInputTokens: 900_000,
+        cacheReadTokens: 500_000,
+        cacheCreationTokens: 100_000,
+        regularOutputTokens: 500_000,
+        cacheHitRate: 500_000 / 1_500_000,
+        reasoningShare: 0,
+        costUsd: 1.2,
+        costUsdRaw: 1.2,
+        pricedCalls: 10,
+        costPerCall: 0.12,
+        pricedTotalTokens: 2_000_000,
+        blendedCostPer1M: 0.6,
+        isCompletePricing: true,
+        cacheEconomics: {
+          simCalls: 10,
+          totalCalls: 10,
+          coverageRatio: 1,
+          actualCostUsd: 1.2,
+          noCacheCostUsd: 1.0,
+          savingsUsd: -0.2,
+          savingsRate: -0.2,
+          cacheReadTokens: 500_000,
+          cacheCreationTokens: 100_000,
+          isComplete: true,
+        },
+        avgLatencyMs: 200,
+        latencySamples: 10,
+        avgTtftMs: 100,
+        ttftSamples: 10,
+        avgStreamTps: 50,
+        streamCalls: 10,
+        share: 1,
+        requestShare: 1,
+        tokenShare: 1,
+        costShare: 1,
+        sparkline: [],
+        anatomy: baseAnatomy,
+        relatedBreakdown: [],
+        ...overrides,
+      }) as Parameters<typeof buildUsageAnalyticsCsvExport>[0]['cubeModelRows'] extends (infer R)[] | undefined
+        ? R
+        : never;
+
+    const zeroModel = makeEntity({
+      id: 'm-free',
+      rawKey: 'm-free',
+      label: 'free-model',
+      costUsd: 0,
+      costUsdRaw: 0,
+      costPerCall: 0,
+      blendedCostPer1M: 0,
+      cacheEconomics: {
+        simCalls: 0,
+        totalCalls: 10,
+        coverageRatio: 0,
+        actualCostUsd: 0,
+        noCacheCostUsd: 0,
+        savingsUsd: null,
+        savingsRate: null,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        isComplete: false,
+      },
+    });
+
+    const result = buildUsageAnalyticsCsvExport({
+      activeTab: 'efficiency',
+      timeline: [],
+      modelRows: [],
+      apiKeyRows: [],
+      credentialRows: [],
+      providerRows: [],
+      heatmap: [],
+      cubeModelRows: [makeEntity(), zeroModel],
+      pricingUnavailable: false,
+      timeRange: 'today',
+    });
+    expect(result).not.toBeNull();
+    expect(result?.filename).toBe('usage-analytics-efficiency-today.csv');
+    const lines = result!.content.replace(/^\uFEFF/, '').split('\r\n');
+    expect(lines[0]).toBe(
+      'entity,calls,priced_calls,priced_total_tokens,cost_usd,blended_cost_per_1m,cost_per_call,cache_sim_calls,cache_actual_cost_usd,cache_no_cache_cost_usd,cache_savings_usd,cache_savings_rate,cache_hit_rate'
+    );
+    expect(lines[1]).toBe(
+      "'=model-alpha,10,10,2000000,1.200000,0.600000,0.120000,10,1.200000,1.000000,-0.2,-0.2,33.33%"
+    );
+    expect(lines[2]).toBe(
+      'free-model,10,10,2000000,0.000000,0.000000,0.000000,0,—,—,—,—,33.33%'
+    );
+
+    const unavailable = buildUsageAnalyticsCsvExport({
+      activeTab: 'efficiency',
+      timeline: [],
+      modelRows: [],
+      apiKeyRows: [],
+      credentialRows: [],
+      providerRows: [],
+      heatmap: [],
+      cubeModelRows: [makeEntity()],
+      pricingUnavailable: true,
+      timeRange: 'today',
+    });
+    const unavailRow = unavailable!.content.replace(/^\uFEFF/, '').split('\r\n')[1];
+    expect(unavailRow).toBe("'=model-alpha,10,10,2000000,—,—,—,0,—,—,—,—,33.33%");
+
+    const providerResult = buildUsageAnalyticsCsvExport({
+      activeTab: 'efficiency',
+      efficiencyDimension: 'providers',
+      timeline: [],
+      modelRows: [],
+      apiKeyRows: [],
+      credentialRows: [],
+      providerRows: [],
+      heatmap: [],
+      cubeModelRows: [makeEntity({ label: 'wrong-model' })],
+      cubeProviderRows: [makeEntity({ dimension: 'provider', label: 'openai' })],
+      timeRange: 'today',
+    });
+    expect(providerResult!.content.replace(/^\uFEFF/, '').split('\r\n')[1]).toContain('openai');
+
+    // Excludes partial-coverage rows by default and includes them only when efficiencyIncludePartial is true.
+    const partialModel = makeEntity({
+      id: 'm-partial',
+      label: 'partial-model',
+      isCompletePricing: false,
+      pricedCalls: 5,
+    });
+    const excludedPartial = buildUsageAnalyticsCsvExport({
+      activeTab: 'efficiency',
+      timeline: [],
+      modelRows: [],
+      apiKeyRows: [],
+      credentialRows: [],
+      providerRows: [],
+      heatmap: [],
+      cubeModelRows: [makeEntity(), partialModel],
+      efficiencyIncludePartial: false,
+      timeRange: 'today',
+    });
+    expect(excludedPartial!.rowCount).toBe(1);
+    expect(excludedPartial!.content).not.toContain('partial-model');
+
+    const includedPartial = buildUsageAnalyticsCsvExport({
+      activeTab: 'efficiency',
+      timeline: [],
+      modelRows: [],
+      apiKeyRows: [],
+      credentialRows: [],
+      providerRows: [],
+      heatmap: [],
+      cubeModelRows: [makeEntity(), partialModel],
+      efficiencyIncludePartial: true,
+      timeRange: 'today',
+    });
+    expect(includedPartial!.rowCount).toBe(2);
+    expect(includedPartial!.content).toContain('partial-model');
+
+    // Does not silently substitute another dimension when the selected dimension is empty.
+    expect(
+      buildUsageAnalyticsCsvExport({
+        activeTab: 'efficiency',
+        efficiencyDimension: 'providers',
+        timeline: [],
+        modelRows: [],
+        apiKeyRows: [],
+        credentialRows: [],
+        providerRows: [],
+        heatmap: [],
+        cubeModelRows: [makeEntity({ label: 'should-not-leak' })],
+        cubeProviderRows: [],
+        timeRange: 'today',
+      })
+    ).toBeNull();
+
+    expect(
+      buildUsageAnalyticsCsvExport({
+        activeTab: 'efficiency',
+        timeline: [],
+        modelRows: [],
+        apiKeyRows: [],
+        credentialRows: [],
+        providerRows: [],
+        heatmap: [],
+        timeRange: 'today',
+      })
+    ).toBeNull();
+  });
+
   it('always merges baseSearch and resolvedSearch in applyCredentialDrillFilters when resolvedSearch contains baseSearch', () => {
     const merged = applyCredentialDrillFilters(
       { searchQuery: 'prod' },

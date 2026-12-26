@@ -478,7 +478,7 @@ export function PerformanceChart({
 
     const costMap = new Map<
       string,
-      { calls: number; pricedCalls: number; totalTokens: number; costUsd: number }
+      { calls: number; pricedCalls: number; pricedTotalTokens: number; costUsd: number }
     >();
     if (cube && !pricingUnavailable && filteredCubeRows.length > 0) {
       for (const row of filteredCubeRows) {
@@ -486,10 +486,25 @@ export function PerformanceChart({
         const provider = cube.dims.providers[row[CUBE_COL.PROVIDER_IDX]] ?? '';
         const mapKey = isPairMode ? `${model}\u0000${provider}` : model;
         if (!model) continue;
-        const prev = costMap.get(mapKey) ?? { calls: 0, pricedCalls: 0, totalTokens: 0, costUsd: 0 };
-        prev.calls += row[CUBE_COL.CALLS] ?? 0;
-        prev.pricedCalls += row[CUBE_COL.PRICED_CALLS] ?? 0;
-        prev.totalTokens += row[CUBE_COL.TOTAL_TOKENS] ?? 0;
+        const prev = costMap.get(mapKey) ?? {
+          calls: 0,
+          pricedCalls: 0,
+          pricedTotalTokens: 0,
+          costUsd: 0,
+        };
+        const rowCalls = row[CUBE_COL.CALLS] ?? 0;
+        const rowPricedCalls = row[CUBE_COL.PRICED_CALLS] ?? 0;
+        const rowTotalTokens = row[CUBE_COL.TOTAL_TOKENS] ?? 0;
+        const rowPricedTokens =
+          row.length > CUBE_COL.PRICED_TOTAL_TOKENS &&
+          Number.isFinite(row[CUBE_COL.PRICED_TOTAL_TOKENS])
+            ? row[CUBE_COL.PRICED_TOTAL_TOKENS]
+            : rowPricedCalls >= rowCalls
+              ? rowTotalTokens
+              : 0;
+        prev.calls += rowCalls;
+        prev.pricedCalls += rowPricedCalls;
+        prev.pricedTotalTokens += rowPricedTokens;
         prev.costUsd += row[CUBE_COL.COST_USD] ?? 0;
         costMap.set(mapKey, prev);
       }
@@ -531,13 +546,14 @@ export function PerformanceChart({
       let costPerMillion: number | null = null;
       let pricingStatus: 'priced' | 'partial' | 'unpriced' = 'unpriced';
       const historicalBandingPartial = Boolean(cube?.pricing?.historical_banding_partial);
-      if (costAgg && !pricingUnavailable && costAgg.totalTokens > 0 && costAgg.pricedCalls > 0) {
+      if (costAgg && !pricingUnavailable && costAgg.pricedCalls > 0) {
         if (
           !historicalBandingPartial &&
+          costAgg.pricedTotalTokens > 0 &&
           costAgg.calls === row.calls &&
           costAgg.pricedCalls >= row.calls
         ) {
-          costPerMillion = (costAgg.costUsd * 1_000_000) / costAgg.totalTokens;
+          costPerMillion = (costAgg.costUsd * 1_000_000) / costAgg.pricedTotalTokens;
           pricingStatus = 'priced';
         } else {
           pricingStatus = 'partial';

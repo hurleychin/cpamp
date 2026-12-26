@@ -288,20 +288,6 @@
   gap: 12px;
   min-width: 0;
 
-  h2 {
-    margin: 0;
-    font-size: 16px;
-    line-height: 1.3;
-  }
-
-  h3,
-  p {
-    margin: 4px 0 0;
-    color: var(--text-secondary);
-    font-size: 12px;
-    line-height: 1.5;
-  }
-
   > button:not([class]),
   > a:not([class]) {
     border: 0;
@@ -2573,10 +2559,10 @@
   gap: 14px;
   min-width: 0;
   max-width: 100%;
-  padding: 16px 18px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--app-radius-md);
-  background: var(--bg-primary);
+  padding: 16px 20px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-lg);
+  background: var(--app-surface-strong);
 }
 
 .insightsPanelCard {
@@ -2632,12 +2618,15 @@
   color: var(--text-primary);
   font-size: 15px;
   font-weight: 600;
+  line-height: 1.35;
 }
 
 .panelSubtitle {
   margin: 0;
   color: var(--text-secondary);
   font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
 }
 
 .panelActions {
@@ -2711,6 +2700,24 @@
   strong {
     color: var(--text-primary);
     font-variant-numeric: tabular-nums;
+  }
+}
+
+.anatomyActionLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--primary-color);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+
+  &:hover {
+    text-decoration: underline;
   }
 }
 
@@ -3682,46 +3689,7 @@
 }
 
 .sankeyCard {
-  gap: 0;
-  padding: 0;
   overflow: visible;
-}
-
-.sankeyHeader {
-  align-items: center;
-  padding: 14px 20px;
-  border-bottom: 1px solid var(--border-secondary);
-}
-
-.sankeyTitleRow {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 12px;
-  min-width: 0;
-}
-
-.sankeyTopRoute {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 420px;
-}
-
-.sankeyHeaderRight {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.sankeyHeaderHint {
-  color: var(--text-secondary);
-  font-size: 12px;
-  white-space: nowrap;
 }
 
 .sankeyMetricTag {
@@ -3765,7 +3733,7 @@
 
   position: relative;
   width: 100%;
-  padding: 14px 20px 16px;
+  padding: 2px 0 0;
   overflow-x: auto;
 }
 
@@ -5147,10 +5115,6 @@
   }
 
   .metricTileWrap::after {
-    display: none;
-  }
-  .sankeyHeaderHint,
-  .sankeyTopRoute {
     display: none;
   }
 

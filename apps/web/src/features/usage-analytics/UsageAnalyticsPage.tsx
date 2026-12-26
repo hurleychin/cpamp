@@ -7,6 +7,7 @@ import { UsageCoverageWarning } from '@/components/usage/UsageCoverageWarning';
 import { useHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { downloadBlob } from '@/utils/download';
 import { AnalyticsFilterToolbar } from './components/AnalyticsFilterToolbar';
+import { EfficiencyTab, type EfficiencyDimension } from './components/EfficiencyTab';
 import { EntityDetailDrawer, type EntityDrawerTarget } from './components/EntityDetailDrawer';
 import { HeatmapTab } from './components/HeatmapTab';
 import { InsightsTab } from './components/InsightsTab';
@@ -34,28 +35,77 @@ function UsageAnalyticsPageInner() {
     : true;
   useHeaderRefresh(usage.refresh, isCurrentLayer);
 
+  const isCubeBackedTab = usage.activeTab === 'insights' || usage.activeTab === 'efficiency';
   const drawerScopeKey = `${usage.analyticsSecurityScopeKey ?? ''}|${usage.activeTab}|${
-    usage.activeTab === 'insights'
+    isCubeBackedTab
       ? `${usage.cube ? '1' : '0'}|${usage.cubeDataStale ? '1' : '0'}`
       : `${usage.telemetryData ? '1' : '0'}|${usage.telemetryDataStale ? '1' : '0'}`
   }`;
+  type DrawerSelection =
+    | {
+        kind: 'cube';
+        dimension: 'model' | 'provider' | 'apiKey' | 'credential';
+        id: string;
+        source: 'rankings' | 'workbench';
+      }
+    | { kind: 'client'; category: string };
   const [drawerState, setDrawerState] = useState<{
     scopeKey: string;
-    target: EntityDrawerTarget | null;
-  }>({ scopeKey: drawerScopeKey, target: null });
+    selection: DrawerSelection | null;
+  }>({ scopeKey: drawerScopeKey, selection: null });
   if (drawerState.scopeKey !== drawerScopeKey) {
-    setDrawerState({ scopeKey: drawerScopeKey, target: null });
+    setDrawerState({ scopeKey: drawerScopeKey, selection: null });
   }
-  const inspectedEntity = drawerState.scopeKey === drawerScopeKey ? drawerState.target : null;
+  const activeSelection = drawerState.scopeKey === drawerScopeKey ? drawerState.selection : null;
+  const inspectedEntity = useMemo<EntityDrawerTarget | null>(() => {
+    if (!activeSelection) return null;
+    if (activeSelection.kind === 'client') {
+      const liveClient = usage.clientsData?.categories.find(
+        (item) => item.category === activeSelection.category
+      );
+      return liveClient
+        ? { kind: 'client', row: liveClient, coverage: usage.clientsData?.coverage ?? null }
+        : null;
+    }
+    const sourceRankings =
+      activeSelection.source === 'workbench'
+        ? (usage.workbenchRankings ?? usage.rankings)
+        : usage.rankings;
+    const rows =
+      activeSelection.dimension === 'model'
+        ? sourceRankings.models
+        : activeSelection.dimension === 'provider'
+          ? sourceRankings.providers
+          : activeSelection.dimension === 'apiKey'
+            ? sourceRankings.apiKeys
+            : sourceRankings.credentials;
+    const liveRow = rows.find((item) => item.id === activeSelection.id);
+    return liveRow ? { kind: 'cube', row: liveRow, source: activeSelection.source } : null;
+  }, [activeSelection, usage.clientsData, usage.rankings, usage.workbenchRankings]);
   const setInspectedEntity = useCallback(
     (target: EntityDrawerTarget | null) => {
-      setDrawerState({ scopeKey: drawerScopeKey, target });
+      if (!target) {
+        setDrawerState({ scopeKey: drawerScopeKey, selection: null });
+        return;
+      }
+      const selection: DrawerSelection =
+        target.kind === 'client'
+          ? { kind: 'client', category: target.row.category }
+          : {
+              kind: 'cube',
+              dimension: target.row.dimension,
+              id: target.row.id,
+              source: target.source ?? 'rankings',
+            };
+      setDrawerState({ scopeKey: drawerScopeKey, selection });
     },
     [drawerScopeKey]
   );
   const [perfTableView, setPerfTableView] = useState<'cross_provider' | 'dimension'>(
     'cross_provider'
   );
+  const [efficiencyDimension, setEfficiencyDimension] = useState<EfficiencyDimension>('models');
+  const [efficiencyIncludePartial, setEfficiencyIncludePartial] = useState(false);
   const csvExport = useMemo(
     () =>
       buildUsageAnalyticsCsvExport({
@@ -77,6 +127,8 @@ function UsageAnalyticsPageInner() {
             : 'apiKeys',
         telemetry: usage.telemetryData,
         telemetryTableView: perfTableView,
+        efficiencyDimension,
+        efficiencyIncludePartial,
         pricingUnavailable,
         timeRange: usage.filters.timeRange,
       }),
@@ -94,6 +146,8 @@ function UsageAnalyticsPageInner() {
       usage.telemetryData,
       usage.trendSeries,
       perfTableView,
+      efficiencyDimension,
+      efficiencyIncludePartial,
     ]
   );
 
@@ -130,7 +184,6 @@ function UsageAnalyticsPageInner() {
     [setInspectedEntity, usage]
   );
 
-  const isInsightsTab = usage.activeTab === 'insights';
   const isTelemetryTab = usage.activeTab === 'performance' || usage.activeTab === 'stability';
   const errorMessage = usage.apiKeyResolutionFailed
     ? t('usage_analytics.api_key_deep_link_error')
@@ -196,7 +249,7 @@ function UsageAnalyticsPageInner() {
           storageKey="usageAnalytics.coverage_warning_dismissed"
         />
 
-        {isInsightsTab && usage.cubeCoarsened ? (
+        {isCubeBackedTab && usage.cubeCoarsened ? (
           <section className={styles.noticeBanner} data-testid="cube-coarsened-banner">
             <IconInfo size={16} />
             <span>
@@ -207,7 +260,7 @@ function UsageAnalyticsPageInner() {
           </section>
         ) : null}
 
-        {isInsightsTab && usage.headlineMetrics.historicalBandingPartial ? (
+        {isCubeBackedTab && usage.headlineMetrics.historicalBandingPartial ? (
           <section className={styles.noticeBanner} data-testid="cube-partial-banding-banner">
             <IconInfo size={16} />
             <span>{t('usage_analytics.historical_banding_partial_notice')}</span>
@@ -248,6 +301,17 @@ function UsageAnalyticsPageInner() {
           <div className={styles.tabViewportContent}>
             {usage.activeTab === 'insights' ? (
               <InsightsTab usage={usage} onInspectEntity={setInspectedEntity} />
+            ) : null}
+
+            {usage.activeTab === 'efficiency' ? (
+              <EfficiencyTab
+                usage={usage}
+                dimension={efficiencyDimension}
+                onDimensionChange={setEfficiencyDimension}
+                includePartial={efficiencyIncludePartial}
+                onIncludePartialChange={setEfficiencyIncludePartial}
+                onInspectEntity={setInspectedEntity}
+              />
             ) : null}
 
             {usage.activeTab === 'performance' ? (

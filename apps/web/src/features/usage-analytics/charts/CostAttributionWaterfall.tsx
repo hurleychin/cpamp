@@ -640,11 +640,6 @@ export function CostAttributionWaterfall({
       <div className={styles.panelHeader}>
         <div className={styles.panelTitleGroup}>
           <h2 className={styles.panelTitle}>{title}</h2>
-          {summaryText ? (
-            <p className={styles.panelSubtitle} data-testid="cost-attribution-summary">
-              {summaryText}
-            </p>
-          ) : null}
         </div>
         <div className={styles.panelActions}>
           <SegmentedTabs<CostAttributionDimension>
@@ -660,17 +655,23 @@ export function CostAttributionWaterfall({
         </div>
       </div>
 
-      {!attribution.unavailableReason && attribution.partialPricing ? (
-        <div
-          className={styles.cubeTrendSummaryBar}
-          data-testid="cost-attribution-partial-pricing-note"
-        >
-          <span className={styles.cubeTrendSummaryHint}>
-            {t('usage_analytics.cost_attribution_partial_pricing_note')}
-          </span>
+      {summaryText || (!attribution.unavailableReason && attribution.partialPricing) ? (
+        <div className={styles.cubeTrendSummaryBar}>
+          {summaryText ? (
+            <span className={styles.cubeTrendSummaryText} data-testid="cost-attribution-summary">
+              {summaryText}
+            </span>
+          ) : null}
+          {!attribution.unavailableReason && attribution.partialPricing ? (
+            <span
+              className={styles.cubeTrendSummaryHint}
+              data-testid="cost-attribution-partial-pricing-note"
+            >
+              {t('usage_analytics.cost_attribution_partial_pricing_note')}
+            </span>
+          ) : null}
         </div>
       ) : null}
-
       {attribution.unavailableReason ? (
         <div data-testid="cost-attribution-unavailable">
           <EmptyState

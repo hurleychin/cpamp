@@ -45,6 +45,7 @@ const isValidCustomRangeBounds = (startMs: unknown, endMs: unknown): boolean =>
 
 export const CANONICAL_ANALYTICS_TABS: readonly CanonicalAnalyticsTab[] = [
   'insights',
+  'efficiency',
   'performance',
   'stability',
   'rhythm',
@@ -73,6 +74,8 @@ const CANONICAL_TAB_BY_RAW_KEY: Record<string, CanonicalAnalyticsTab> = {
   apikeys: 'insights',
   credentials: 'insights',
   insights: 'insights',
+  efficiency: 'efficiency',
+  cost: 'efficiency',
   trends: 'performance',
   performance: 'performance',
   stability: 'stability',
@@ -157,6 +160,7 @@ const CACHE_STATUS_VALID: Record<UsageAnalyticsCacheStatus, true> = {
 };
 const TAB_VALID: Record<UsageAnalyticsTab, true> = {
   insights: true,
+  efficiency: true,
   performance: true,
   stability: true,
   rhythm: true,

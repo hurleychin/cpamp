@@ -506,9 +506,10 @@ td.successRateGood {
 .moversSplitGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  border-top: 1px solid var(--border-secondary);
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-md);
+  overflow: hidden;
 }
-
 .moversSplitCol {
   display: flex;
   flex-direction: column;

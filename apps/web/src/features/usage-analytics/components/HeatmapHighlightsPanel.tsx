@@ -280,7 +280,6 @@ export function HeatmapHighlightsPanel({
   onSelectBucketMs,
   selectedCell,
   selectedBucketMs = null,
-  timeZone,
   compact = false,
 }: {
   activeMetric?: RhythmExtendedMetricKey;
@@ -291,7 +290,7 @@ export function HeatmapHighlightsPanel({
   onSelectBucketMs?: (bucketMs: number) => void;
   selectedCell: UsageHeatmapCellSelection | null;
   selectedBucketMs?: number | null;
-  timeZone: string;
+  timeZone?: string;
   compact?: boolean;
 }) {
   const { t } = useTranslation();
@@ -313,9 +312,6 @@ export function HeatmapHighlightsPanel({
       <div className={styles.panelHeader}>
         <div className={styles.panelTitleGroup}>
           <h2 className={styles.panelTitle}>{t('usage_analytics.heatmap_focus_title')}</h2>
-          <p className={styles.panelSubtitle}>
-            {t('usage_analytics.heatmap_focus_hint', { timeZone })}
-          </p>
         </div>
         {useCube ? (
           <span className={styles.rhythmFocusSortBadge} data-testid="rhythm-focus-sort-badge">
