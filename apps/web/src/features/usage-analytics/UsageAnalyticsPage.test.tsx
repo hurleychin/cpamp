@@ -1095,20 +1095,73 @@ describe('UsageAnalyticsPage', () => {
     expect(clearFilter).toHaveBeenCalled();
   });
 
-  it('renders PerformanceTab phase-3 telemetry KPIs, ECharts charts, and stability/substitution workspaces', () => {
+  it('renders PerformanceTab for speed/throughput, StabilityTab for failures/substitutions, and MoversPanel inside InsightsTab', () => {
     mocks.usageState = createUsageState({ activeTab: 'performance' });
-    const renderer = renderPage();
-    const text = getText(renderer.root);
+    const perfRenderer = renderPage();
+    const perfText = getText(perfRenderer.root);
 
-    expect(text).toContain('usage_analytics.telemetry_strip_tps_title');
-    expect(text).toContain('usage_analytics.telemetry_strip_ttft_title');
-    expect(text).toContain('usage_analytics.telemetry_strip_latency_title');
-    expect(text).toContain('44.0 tok/s');
-    expect(text).toContain('91.7%');
-    expect(renderer.root.findAllByType(EChartsView).length).toBeGreaterThanOrEqual(2);
-    expect(renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' })).toBeDefined();
-    expect(renderer.root.findByProps({ 'data-testid': 'stability-lanes-panel' })).toBeDefined();
-    expect(renderer.root.findByProps({ 'data-testid': 'substitution-pairs-panel' })).toBeDefined();
+    expect(perfText).toContain('usage_analytics.tab_stability');
+    expect(perfText).toContain('usage_analytics.telemetry_strip_tps_title');
+    expect(perfText).toContain('usage_analytics.telemetry_strip_ttft_title');
+    expect(perfText).toContain('usage_analytics.telemetry_strip_latency_title');
+    expect(perfText).toContain('44.0 tok/s');
+    expect(perfRenderer.root.findAllByType(EChartsView).length).toBeGreaterThanOrEqual(1);
+    expect(perfRenderer.root.findAllByProps({ 'data-testid': 'telemetry-movers-panel' })).toHaveLength(0);
+    expect(perfRenderer.root.findAllByProps({ 'data-testid': 'stability-lanes-panel' })).toHaveLength(0);
+    expect(perfRenderer.root.findAllByProps({ 'data-testid': 'substitution-pairs-panel' })).toHaveLength(0);
+    perfRenderer.unmount();
+
+    mocks.usageState = createUsageState({ activeTab: 'stability' });
+    const stabilityRenderer = renderPage();
+    const stabilityText = getText(stabilityRenderer.root);
+    expect(stabilityText).toContain('91.7%');
+    expect(stabilityRenderer.root.findByProps({ 'data-testid': 'stability-kpi-grid' })).toBeDefined();
+    expect(stabilityRenderer.root.findByProps({ 'data-testid': 'stability-lanes-panel' })).toBeDefined();
+    expect(stabilityRenderer.root.findByProps({ 'data-testid': 'substitution-pairs-panel' })).toBeDefined();
+    stabilityRenderer.unmount();
+
+    mocks.usageState = createUsageState({ activeTab: 'insights' });
+    const insightsRenderer = renderPage();
+    expect(insightsRenderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' })).toBeDefined();
+    insightsRenderer.unmount();
+  });
+
+  it('snaps back Movers dimension on rejected telemetry refresh, shows local error, and keeps Insights drawer open when telemetry hydrates', () => {
+    mocks.usageState = createUsageState({
+      activeTab: 'insights',
+      telemetryData: null,
+      telemetryLoading: true,
+    });
+    const renderer = renderPage();
+    clickHostButton(renderer.root.findByProps({ 'data-testid': 'inspect-model-gpt-4o' }));
+    expect(findHostButtonByText(renderer, 'usage_analytics.view_monitoring_details')).toBeDefined();
+
+    // Telemetry finishes loading asynchronously while Insights entity drawer is open -> drawer stays open
+    const hydratedState = createUsageState({
+      activeTab: 'insights',
+      perfDimension: 'provider',
+      telemetryDataStale: true,
+      telemetryTransitioning: false,
+      telemetryError: 'telemetry request failed',
+    });
+    mocks.usageState = hydratedState;
+    act(() => {
+      renderer.update(<UsageAnalyticsPage />);
+    });
+    expect(findHostButtonByText(renderer, 'usage_analytics.view_monitoring_details')).toBeDefined();
+    expect(
+      getText(renderer.root.findByProps({ 'data-testid': 'insights-movers-error' }))
+    ).toContain('telemetry request failed');
+    const moversPanel = renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' });
+    expect(moversPanel.props['aria-busy']).toBeUndefined();
+    const moverBtns = moversPanel.findAllByType('button');
+    expect(
+      moverBtns.find((b) => getText(b).includes('usage_analytics.dimension_model'))?.props['aria-pressed']
+    ).toBe(true);
+    expect(
+      moverBtns.find((b) => getText(b).includes('usage_analytics.dimension_provider'))?.props['aria-pressed']
+    ).toBe(false);
+    renderer.unmount();
   });
 
   it('preserves active credential and searchQuery when drilling down from EntityDetailDrawer and HeatmapDetailPanel', () => {

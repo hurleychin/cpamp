@@ -62,6 +62,7 @@ export const USAGE_ANALYTICS_DEFAULT_FILTERS: UsageAnalyticsFiltersState = {
 export const USAGE_ANALYTICS_TABS: UsageAnalyticsTab[] = [
   'insights',
   'performance',
+  'stability',
   'rhythm',
 ];
 

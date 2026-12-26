@@ -7,6 +7,7 @@ import { buildSourceInfoMap } from '@/utils/sourceResolver';
 import type { UseUsageAnalyticsReturn } from '../hooks/useUsageAnalytics';
 import { USAGE_ANALYTICS_DEFAULT_FILTERS } from '../model/filters';
 import { PerformanceTab } from './PerformanceTab';
+import { MoversPanel } from './MoversPanel';
 
 const { mockNavigate } = vi.hoisted(() => ({
   mockNavigate: vi.fn(),
@@ -486,10 +487,8 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     expect(getText(banner)).toContain('320');
     expect(getText(banner)).toContain('500');
     expect(getText(banner)).not.toContain('telemetry_missing_response_model_notice');
-    const subCaption = renderer.root.findByProps({ 'data-testid': 'substitution-missing-model-caption' });
-    expect(getText(subCaption)).toContain('14');
 
-    // Floating dimension bar removed; MoversPanel hosts local dimension switcher; MatrixPanel hosts 4-way switcher
+    // Floating dimension bar removed; MatrixPanel hosts 4-way switcher
     expect(renderer.root.findAllByProps({ 'data-testid': 'telemetry-dimension-bar' })).toHaveLength(0);
     const chartPanel = renderer.root.findByProps({ 'data-testid': 'performance-telemetry-chart-panel' });
     expect(chartPanel.findAllByProps({ id: 'perf-dimension-model' })).toHaveLength(0);
@@ -501,13 +500,6 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
       'usage_analytics.telemetry_matrix_tab_provider',
       'usage_analytics.telemetry_matrix_tab_credential',
     ]);
-    const moversPanel = renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' });
-    const moversGroup = moversPanel.findByProps({ role: 'group' });
-    expect(moversGroup.findAllByType('button').map((b) => getText(b))).toEqual([
-      'usage_analytics.dimension_model',
-      'usage_analytics.dimension_provider',
-      'usage_analytics.dimension_credential',
-    ]);
 
     const kpiGrid = renderer.root.findByProps({ 'data-testid': 'telemetry-kpi-grid' });
     const kpiText = getText(kpiGrid);
@@ -515,8 +507,7 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     expect(kpiText).toContain('usage_analytics.telemetry_strip_ttft_title');
     expect(kpiText).toContain('usage_analytics.telemetry_strip_latency_title');
     expect(kpiText).toContain('usage_analytics.telemetry_series_avg');
-    expect(kpiText).toContain('92.5%');
-    expect(kpiText).not.toContain('9250');
+    expect(kpiText).not.toContain('usage_analytics.col_success_rate');
     expect(kpiText).toContain('180ms');
     expect(kpiText).toContain('70ms');
     expect(kpiText).toContain('520ms');
@@ -729,80 +720,12 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     expect(failedPoint.value[0]).toBeGreaterThanOrEqual(1);
   });
 
-  it('switches matrix/dimension table, toggles 6 stability lanes, omits z-score on new movers, sorts substitutions, and guards monitoring drilldowns', () => {
+  it('switches matrix/dimension table, drills to monitoring, and guards sentinel filters', () => {
     const telemetry = createTelemetryResponse();
     let renderer!: ReactTestRenderer;
     act(() => {
       renderer = create(<PerformanceTab usage={createMockUsage(telemetry)} />);
     });
-
-    // Movers: z-score tucked into row tooltip/data-z-score on normal/silent, omitted on kind === 'new' with New · N reqs label
-    const moversPanel = renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' });
-    const moversText = getText(moversPanel);
-    const moverRows = moversPanel.findAllByType('li');
-    const zScores = moverRows.map((li) => li.props['data-z-score']).filter(Boolean);
-    expect(zScores).toContain('z = +3.4');
-    expect(zScores).toContain('z = -3.8');
-    expect(zScores).not.toContain('z = +2.1');
-    expect(moversText).toContain('usage_analytics.telemetry_mover_new_calls calls=15');
-    expect(moversText).toContain('usage_analytics.telemetry_mover_silent');
-
-    // Stability summary bar summarizes total failures, top causes, and peak bucket
-    const stabilitySummary = renderer.root.findByProps({ 'data-testid': 'stability-summary-bar' });
-    expect(getText(stabilitySummary)).toContain('usage_analytics.telemetry_stability_summary');
-    // Stability lanes: 6 lanes including client_canceled_499
-    const lanesChartBefore = renderer.root
-      .findByProps({ 'data-testid': 'stability-lanes-chart' })
-      .findByType(EChartsView);
-    expect(lanesChartBefore.props.option.series).toHaveLength(6);
-    expect(lanesChartBefore.props.option.grid.right).toBe(28);
-
-    const chip499 = renderer.root.findByProps({ 'data-testid': 'stability-lane-chip-client_canceled_499' });
-    expect(getText(chip499)).toContain('1');
-    act(() => {
-      chip499.props.onClick();
-    });
-    const lanesChartAfter = renderer.root
-      .findByProps({ 'data-testid': 'stability-lanes-chart' })
-      .findByType(EChartsView);
-    expect(lanesChartAfter.props.option.series).toHaveLength(5);
-
-    // Failure group 0 has single fail_code -> drills with status=failed, model, provider, auth_file, fail_code
-    const fg0Btn = renderer.root.findByProps({ 'data-testid': 'failure-group-drill-0' });
-    expect(fg0Btn.props['aria-label']).toBe('usage_analytics.view_monitoring_details');
-    act(() => {
-      fg0Btn.props.onClick();
-    });
-    expect(mockNavigate).toHaveBeenLastCalledWith(
-      expect.stringContaining('status=failed')
-    );
-    const fg0Url = mockNavigate.mock.calls[mockNavigate.mock.calls.length - 1]?.[0] as string;
-    const fg0Params = new URLSearchParams(fg0Url.split('?')[1]);
-    expect(fg0Params.get('model')).toBe('gpt-4o');
-    expect(fg0Params.get('provider')).toBe('codex');
-    expect(fg0Params.get('auth_file')).toBe('codex-primary.json');
-    expect(fg0Params.get('fail_code')).toBe('rate_limited');
-
-    // Failure group 1 has two fail_codes -> fail_code omitted
-    const fg1Btn = renderer.root.findByProps({ 'data-testid': 'failure-group-drill-1' });
-    act(() => {
-      fg1Btn.props.onClick();
-    });
-    const fg1Url = mockNavigate.mock.calls[mockNavigate.mock.calls.length - 1]?.[0] as string;
-    const fg1Params = new URLSearchParams(fg1Url.split('?')[1]);
-    expect(fg1Params.get('status')).toBe('failed');
-    expect(fg1Params.has('fail_code')).toBe(false);
-
-    // Substitution pairs sorted unexpected first -> sonnet-fast is index 0
-    const subPanel = renderer.root.findByProps({ 'data-testid': 'substitution-pairs-panel' });
-    expect(getText(subPanel)).toContain('usage_analytics.telemetry_substitution_expected_alias');
-    expect(getText(subPanel)).toContain('usage_analytics.telemetry_substitution_mismatch');
-    const subBtn = renderer.root.findByProps({ 'data-testid': 'substitution-pair-drill-0' });
-    act(() => {
-      subBtn.props.onClick();
-    });
-    const subUrl = mockNavigate.mock.calls[mockNavigate.mock.calls.length - 1]?.[0] as string;
-    expect(new URLSearchParams(subUrl.split('?')[1]).get('model')).toBe('sonnet-fast');
 
     // Matrix row click triggers monitoring drilldown with model + provider
     const matrixBtn = renderer.root.findByProps({ 'data-testid': 'matrix-drill-btn-0' });
@@ -814,7 +737,7 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     expect(matrixParams.get('model')).toBe('gpt-4o');
     expect(matrixParams.get('provider')).toBe('codex');
 
-    // Sentinel blocked disables all monitoring drilldowns
+    // Sentinel blocked disables matrix monitoring drilldowns
     act(() => {
       renderer.update(
         <PerformanceTab
@@ -828,10 +751,8 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
       );
     });
     expect(renderer.root.findByProps({ 'data-testid': 'matrix-drill-btn-0' }).props.disabled).toBe(true);
-    expect(renderer.root.findByProps({ 'data-testid': 'failure-group-drill-0' }).props.disabled).toBe(true);
-    expect(renderer.root.findByProps({ 'data-testid': 'substitution-pair-drill-0' }).props.disabled).toBe(true);
 
-    // Sentinel in apiKeyHashes array (with apiKeyHash='all') also disables all monitoring drilldowns
+    // Sentinel in apiKeyHashes array (with apiKeyHash='all') also disables monitoring drilldowns
     act(() => {
       renderer.update(
         <PerformanceTab
@@ -846,8 +767,6 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
       );
     });
     expect(renderer.root.findByProps({ 'data-testid': 'matrix-drill-btn-0' }).props.disabled).toBe(true);
-    expect(renderer.root.findByProps({ 'data-testid': 'failure-group-drill-0' }).props.disabled).toBe(true);
-    expect(renderer.root.findByProps({ 'data-testid': 'substitution-pair-drill-0' }).props.disabled).toBe(true);
   });
 
   it('groups cross-provider models by default with takeaways/cues, preserves groups on sort, collapses single-provider models in footer, and falls back when none are shared', () => {
@@ -975,95 +894,75 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     expect(getText(renderer.root.findByProps({ 'data-testid': 'matrix-row-0' }))).toContain('only-prov');
   });
 
-  it('distinguishes variant suffix normalizations and shows reassuring empty state when Unexpected only finds none', () => {
-    const telemetry = createTelemetryResponse({
-      substitution_pairs: [
-        {
-          requested_model: 'gpt-5-high',
-          response_model: 'gpt-5',
-          resolved_model: 'gpt-5',
-          calls: 20,
-          share_pct: 50,
-          matches_resolved: false,
-          is_variant_suffix: true,
-        },
-        {
-          requested_model: 'gpt-4o-latest',
-          response_model: 'gpt-4o-2025',
-          resolved_model: 'gpt-4o-2025',
-          calls: 20,
-          share_pct: 50,
-          matches_resolved: true,
-        },
-      ],
-    });
+  it('renders MoversPanel z-score/new/silent rows, dimension switcher, rejected-switch snapback, and unavailable baseline state', () => {
+    const telemetry = createTelemetryResponse();
+    const onDimensionChange = vi.fn();
     let renderer!: ReactTestRenderer;
     act(() => {
-      renderer = create(<PerformanceTab usage={createMockUsage(telemetry)} />);
+      renderer = create(
+        <MoversPanel
+          movers={telemetry.movers}
+          dimension="model"
+          selectedDimension="model"
+          onDimensionChange={onDimensionChange}
+        />
+      );
     });
 
-    const subPanel = renderer.root.findByProps({ 'data-testid': 'substitution-pairs-panel' });
-    expect(getText(subPanel)).toContain('usage_analytics.telemetry_sub_variant_suffix');
-    expect(getText(subPanel)).toContain('usage_analytics.telemetry_substitution_expected_alias');
+    const moversPanel = renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' });
+    const moversText = getText(moversPanel);
+    const moverRows = moversPanel.findAllByType('li');
+    const zScores = moverRows.map((li) => li.props['data-z-score']).filter(Boolean);
+    expect(zScores).toContain('z = +3.4');
+    expect(zScores).toContain('z = -3.8');
+    expect(zScores).not.toContain('z = +2.1');
+    expect(moversText).toContain('usage_analytics.telemetry_mover_new_calls calls=15');
+    expect(moversText).toContain('usage_analytics.telemetry_mover_silent');
 
+    const moversGroup = moversPanel.findByProps({ role: 'group' });
+    expect(moversGroup.findAllByType('button').map((b) => getText(b))).toEqual([
+      'usage_analytics.dimension_model',
+      'usage_analytics.dimension_provider',
+      'usage_analytics.dimension_credential',
+    ]);
+    const moversCredBtn = moversGroup
+      .findAllByType('button')
+      .find((b) => getText(b) === 'usage_analytics.dimension_credential')!;
     act(() => {
-      renderer.root.findByProps({ 'data-testid': 'substitution-anomalies-toggle' }).props.onClick();
+      moversCredBtn.props.onClick({ stopPropagation: () => {} });
     });
-    const noAnomalies = renderer.root.findByProps({ 'data-testid': 'substitution-no-anomalies' });
-    expect(getText(noAnomalies)).toContain('usage_analytics.telemetry_sub_no_anomalies');
-  });
+    expect(onDimensionChange).toHaveBeenCalledWith('credential');
 
-  it('collapses failure groups and substitution pairs to top 10 with expand toggle', () => {
-    const failureGroups = Array.from({ length: 12 }, (_, idx) => ({
-      model: `model-${idx}`,
-      provider: 'codex',
-      credential: '-',
-      calls: 12 - idx,
-      share_pct: 8.3,
-      latest_timestamp_ms: BASE_MS + HOUR_MS,
-      status_code_counts: { '502': 1 },
-      fail_code_counts: { bad_gateway: 1 },
-      sample_summary: 'Upstream error',
-    }));
-    const substitutionPairs = Array.from({ length: 12 }, (_, idx) => ({
-      requested_model: `req-${idx}`,
-      response_model: `res-${idx}`,
-      resolved_model: `resolved-${idx}`,
-      calls: 12 - idx,
-      share_pct: 8.3,
-      matches_resolved: false,
-    }));
-    const telemetry = createTelemetryResponse({
-      failure_groups: failureGroups,
-      substitution_pairs: substitutionPairs,
-    });
-    let renderer!: ReactTestRenderer;
+    // Rejected dimension switch keeps active tab aligned with retained 'model'
     act(() => {
-      renderer = create(<PerformanceTab usage={createMockUsage(telemetry)} />);
+      renderer.update(
+        <MoversPanel
+          movers={telemetry.movers}
+          dimension="model"
+          selectedDimension="model"
+          onDimensionChange={onDimensionChange}
+        />
+      );
     });
+    const moverButtons = renderer.root
+      .findByProps({ 'data-testid': 'telemetry-movers-panel' })
+      .findAllByType('button');
+    expect(
+      moverButtons.find((b) => getText(b).includes('usage_analytics.dimension_model'))?.props['aria-pressed']
+    ).toBe(true);
+    expect(
+      moverButtons.find((b) => getText(b).includes('usage_analytics.dimension_provider'))?.props['aria-pressed']
+    ).toBe(false);
 
-    expect(renderer.root.findAllByProps({ 'data-testid': 'failure-group-row-10' })).toHaveLength(0);
+    // Unavailable baseline state
     act(() => {
-      renderer.root.findByProps({ 'data-testid': 'failure-groups-expand-toggle' }).props.onClick();
+      renderer.update(
+        <MoversPanel
+          movers={{ baseline_mode: 'unavailable', risers: [], fallers: [] }}
+          dimension="model"
+        />
+      );
     });
-    expect(renderer.root.findAllByProps({ 'data-testid': 'failure-group-row-11' })).toHaveLength(1);
-
-    expect(renderer.root.findAllByProps({ 'data-testid': 'substitution-pair-row-10' })).toHaveLength(0);
-    act(() => {
-      renderer.root.findByProps({ 'data-testid': 'substitution-expand-toggle' }).props.onClick();
-    });
-    expect(renderer.root.findAllByProps({ 'data-testid': 'substitution-pair-row-11' })).toHaveLength(1);
-  });
-
-  it('renders honest empty state when movers baseline_mode is unavailable', () => {
-    const telemetry = createTelemetryResponse({
-      movers: { baseline_mode: 'unavailable', risers: [], fallers: [] },
-    });
-    let renderer!: ReactTestRenderer;
-    act(() => {
-      renderer = create(<PerformanceTab usage={createMockUsage(telemetry)} />);
-    });
-
     expect(
       renderer.root.findByProps({ 'data-testid': 'movers-baseline-unavailable' })
     ).toBeDefined();
@@ -1204,19 +1103,6 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
       );
     });
 
-    // Local switcher in MoversPanel syncs setPerfDimension
-    const moversPanel = renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' });
-    const moversCredBtn = moversPanel
-      .findByProps({ role: 'group' })
-      .findAllByType('button')
-      .find((b) => getText(b) === 'usage_analytics.dimension_credential')!;
-    act(() => {
-      moversCredBtn.props.onClick({
-        stopPropagation: () => {},
-      });
-    });
-    expect(setPerfDimension).toHaveBeenCalledWith('credential');
-
     // Matrix 4-way switcher syncs setPerfDimension and displays dimension rows using displayed response dimension ('model')
     const matrixPanel = renderer.root.findByProps({ 'data-testid': 'model-provider-matrix-panel' });
     const matrixProvBtn = matrixPanel
@@ -1255,18 +1141,12 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
       );
     });
     expect(renderer.root.findByProps({ 'data-testid': 'matrix-drill-btn-0' }).props.disabled).toBe(true);
-    expect(renderer.root.findByProps({ 'data-testid': 'failure-group-drill-0' }).props.disabled).toBe(true);
-    expect(renderer.root.findByProps({ 'data-testid': 'substitution-pair-drill-0' }).props.disabled).toBe(true);
     act(() => {
       renderer.root.findByProps({ 'data-testid': 'matrix-drill-btn-0' }).props.onClick({
         stopPropagation: () => {},
       });
     });
     expect(mockNavigate).not.toHaveBeenCalled();
-
-    const chip499 = renderer.root.findByProps({ 'data-testid': 'stability-lane-chip-client_canceled_499' });
-    expect(String(chip499.props.className)).not.toContain('is-active');
-    expect(String(chip499.props.className)).toContain('laneChipActive');
   });
 
   it('labels legacy P50-only buckets explicitly, breaks empty hour gaps, keeps partial-tie takeaways sort-independent, handles unattributed providers, supports dual calls/success sort, snaps back on rejected dimension switch, and uses neutral TPS wording for include_ttft', () => {
@@ -1442,17 +1322,5 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     expect(getText(tieHeaderAfterSort)).toContain('prov-a / prov-b');
     expect(getText(renderer.root.findByProps({ 'data-testid': 'matrix-row-0' }))).toContain('prov-c');
 
-    // Rejected dimension switch (requested 'provider', retained 'model', isTransitioning=false)
-    // keeps Movers active tab aligned with retained 'model' instead of stale 'provider'
-    const moversPanel = renderer.root.findByProps({ 'data-testid': 'telemetry-movers-panel' });
-    const moverButtons = moversPanel.findAllByType('button');
-    const modelMoverTab = moverButtons.find((b) =>
-      getText(b).includes('usage_analytics.dimension_model')
-    )!;
-    const providerMoverTab = moverButtons.find((b) =>
-      getText(b).includes('usage_analytics.dimension_provider')
-    )!;
-    expect(modelMoverTab.props['aria-pressed']).toBe(true);
-    expect(providerMoverTab.props['aria-pressed']).toBe(false);
   });
 });

@@ -498,6 +498,76 @@ const serializeTelemetryCsv = (
   };
 };
 
+const serializeStabilityCsv = (
+  telemetry: AnalyticsTelemetryResponse
+): { headers: string[]; rows: CsvCellValue[][] } => {
+  const rows: CsvCellValue[][] = [];
+  for (const group of telemetry.failure_groups) {
+    rows.push([
+      'failure_group',
+      group.model || UNAVAILABLE_COST_DISPLAY,
+      group.provider || UNAVAILABLE_COST_DISPLAY,
+      group.credential || UNAVAILABLE_COST_DISPLAY,
+      '',
+      '',
+      group.calls,
+      `${Number.isFinite(group.share_pct) ? group.share_pct.toFixed(2) : '0.00'}%`,
+      'failed',
+      group.latest_timestamp_ms,
+      Object.entries(group.status_code_counts)
+        .map(([code, count]) => `${code}:${count}`)
+        .join('; '),
+      Object.entries(group.fail_code_counts)
+        .map(([code, count]) => `${code}:${count}`)
+        .join('; '),
+      group.sample_summary ?? '',
+    ]);
+  }
+  for (const pair of telemetry.substitution_pairs) {
+    const classification = pair.matches_resolved
+      ? 'expected_alias'
+      : pair.is_variant_suffix
+        ? 'variant_suffix'
+        : 'unexpected_mismatch';
+    rows.push([
+      'substitution_pair',
+      pair.requested_model || UNAVAILABLE_COST_DISPLAY,
+      '',
+      '',
+      pair.response_model || UNAVAILABLE_COST_DISPLAY,
+      pair.resolved_model || UNAVAILABLE_COST_DISPLAY,
+      pair.calls,
+      `${Number.isFinite(pair.share_pct) ? pair.share_pct.toFixed(2) : '0.00'}%`,
+      classification,
+      '',
+      '',
+      '',
+      '',
+    ]);
+  }
+  if (rows.length === 0) {
+    return { headers: [], rows: [] };
+  }
+  return {
+    headers: [
+      'section',
+      'model',
+      'provider',
+      'credential',
+      'response_model',
+      'resolved_model',
+      'calls',
+      'share_pct',
+      'classification',
+      'latest_timestamp_ms',
+      'status_codes',
+      'fail_codes',
+      'sample_summary',
+    ],
+    rows,
+  };
+};
+
 export const buildUsageAnalyticsCsvExport = ({
   activeTab,
   timeline,
@@ -553,6 +623,10 @@ export const buildUsageAnalyticsCsvExport = ({
       table = serializeCubeTrendCsv(cubeTrend, pricingUnavailable);
     } else {
       table = serializeTimelineCsv(timeline, pricingUnavailable);
+    }
+  } else if (canonicalTab === 'stability') {
+    if (telemetry) {
+      table = serializeStabilityCsv(telemetry);
     }
   } else {
     table = serializeHeatmapCsv(heatmap, pricingUnavailable);

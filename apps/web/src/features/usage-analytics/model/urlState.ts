@@ -46,6 +46,7 @@ const isValidCustomRangeBounds = (startMs: unknown, endMs: unknown): boolean =>
 export const CANONICAL_ANALYTICS_TABS: readonly CanonicalAnalyticsTab[] = [
   'insights',
   'performance',
+  'stability',
   'rhythm',
 ];
 
@@ -74,6 +75,7 @@ const CANONICAL_TAB_BY_RAW_KEY: Record<string, CanonicalAnalyticsTab> = {
   insights: 'insights',
   trends: 'performance',
   performance: 'performance',
+  stability: 'stability',
   heatmap: 'rhythm',
   rhythm: 'rhythm',
 };
@@ -156,6 +158,7 @@ const CACHE_STATUS_VALID: Record<UsageAnalyticsCacheStatus, true> = {
 const TAB_VALID: Record<UsageAnalyticsTab, true> = {
   insights: true,
   performance: true,
+  stability: true,
   rhythm: true,
 };
 const CUBE_METRIC_VALID: Record<UsageCubeMetricKey, true> = {

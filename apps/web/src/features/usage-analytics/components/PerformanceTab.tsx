@@ -1,23 +1,17 @@
 import { useTranslation } from 'react-i18next';
-import { IconInfo, IconTriangleAlert } from '@/components/ui/icons';
+import { IconTriangleAlert } from '@/components/ui/icons';
 import {
   ChartCardSkeleton,
   MetricSummaryGridSkeleton,
   WorkspaceTableSkeleton,
 } from '@/components/ui/Skeleton';
-import { formatCompactNumber } from '@/utils/usage';
 import { PerformanceChart } from '../charts/PerformanceChart';
 import type { UseUsageAnalyticsReturn } from '../hooks/useUsageAnalytics';
-import { formatLocalDateTime } from '../model/filters';
 import type { EntityDrawerTarget } from './EntityDetailDrawer';
 import { ModelProviderMatrixPanel } from './ModelProviderMatrixPanel';
-import { MoversPanel } from './MoversPanel';
 import { PerformanceSummaryStrip } from './PerformanceSummaryStrip';
-import { StabilityLanesPanel } from './StabilityLanesPanel';
-import { SubstitutionPairsPanel } from './SubstitutionPairsPanel';
+import { TelemetryCoverageBanner } from './TelemetryCoverageBanner';
 import styles from '../UsageAnalyticsPage.module.scss';
-import panelStyles from './PerformancePanels.module.scss';
-
 export interface PerformanceTabProps {
   usage: UseUsageAnalyticsReturn;
   onInspectEntity?: (target: EntityDrawerTarget) => void;
@@ -33,7 +27,7 @@ export function PerformanceTab({
   onMatrixViewModeChange,
   suppressErrorBanner = false,
 }: PerformanceTabProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const telemetry = usage.telemetryData;
   const summary = telemetry?.summary;
   const displayedDimension = telemetry?.dimension ?? usage.perfDimension;
@@ -48,10 +42,6 @@ export function PerformanceTab({
   const isInitialLoading = Boolean(
     usage.telemetryLoading && !telemetry && !usage.telemetryError && !usage.isTransitioning
   );
-  const anySampled = Boolean(
-    summary && (summary.latency.sampled || summary.ttft.sampled || summary.tps.sampled)
-  );
-  const isRetentionTruncated = Boolean(telemetry?.coverage.is_truncated_by_retention);
   const telemetryGranularity: 'hour' | 'day' =
     telemetry?.window.granularity === 'day'
       ? 'day'
@@ -77,8 +67,8 @@ export function PerformanceTab({
       {isInitialLoading ? (
         <>
           <MetricSummaryGridSkeleton
-            count={4}
-            columns={4}
+            count={3}
+            columns={3}
             label={t('common.loading')}
             testId="telemetry-kpi-skeleton"
           />
@@ -96,43 +86,8 @@ export function PerformanceTab({
         </>
       ) : (
         <>
-      {telemetry && isRetentionTruncated ? (
-        <div className={styles.telemetryStatusBanner} data-testid="telemetry-coverage-banner">
-          <div className={styles.telemetryBannerLead}>
-            <span
-              className={`status-pill ${anySampled ? 'is-warning' : 'is-info'}`}
-              data-testid="telemetry-sampling-badge"
-            >
-              {anySampled
-                ? t('usage_analytics.telemetry_sampled_badge')
-                : t('usage_analytics.telemetry_exact_badge')}
-            </span>
-
-            <span className={styles.telemetryBannerNote} data-testid="telemetry-retention-notice">
-              <IconInfo size={14} />
-              <span>
-                {t('usage_analytics.telemetry_retention_truncated_notice', {
-                  retained: formatCompactNumber(telemetry.coverage.retained_requests),
-                  fact: formatCompactNumber(telemetry.coverage.fact_requests),
-                })}
-                {telemetry.coverage.retention_start_ms
-                  ? ` (${formatLocalDateTime(
-                      telemetry.coverage.retention_start_ms,
-                      i18n.language || 'en-US'
-                    )})`
-                  : ''}
-              </span>
-            </span>
-          </div>
-        </div>
-      ) : telemetry && anySampled ? (
-        <div className={panelStyles.compactCoverageRow} data-testid="telemetry-coverage-banner">
-          <span className="status-pill is-warning" data-testid="telemetry-sampling-badge">
-            {t('usage_analytics.telemetry_sampled_badge')}
-          </span>
-        </div>
-      ) : null}
-      <PerformanceSummaryStrip
+          <TelemetryCoverageBanner telemetry={telemetry} />
+          <PerformanceSummaryStrip
         summary={summary}
         tpsMode={effectiveTpsMode}
         activeView={usage.perfView}
@@ -165,40 +120,6 @@ export function PerformanceTab({
         credentialDisplayContext={usage.credentialDisplayContext}
         rankings={usage.cubeDataStale ? undefined : usage.rankings}
         onInspectEntity={onInspectEntity}
-        drilldownsDisabled={drilldownsDisabled}
-      />
-
-      <MoversPanel
-        movers={
-          telemetry?.movers ?? {
-            risers: [],
-            fallers: [],
-            baseline_mode: 'unavailable',
-          }
-        }
-        dimension={displayedDimension}
-        selectedDimension={effectiveSelectedDimension}
-        onDimensionChange={usage.setPerfDimension}
-        isTransitioning={usage.isTransitioning}
-        credentialDisplayContext={usage.credentialDisplayContext}
-      />
-
-      <StabilityLanesPanel
-        buckets={telemetry?.buckets ?? []}
-        failureGroups={telemetry?.failure_groups ?? []}
-        granularity={telemetryGranularity}
-        bounds={displayedBounds}
-        activeFilters={usage.filters}
-        credentialDisplayContext={usage.credentialDisplayContext}
-        drilldownsDisabled={drilldownsDisabled}
-      />
-
-      <SubstitutionPairsPanel
-        pairs={telemetry?.substitution_pairs ?? []}
-        missingResponseModelCalls={telemetry?.coverage.missing_response_model_calls ?? 0}
-        bounds={displayedBounds}
-        activeFilters={usage.filters}
-        credentialDisplayContext={usage.credentialDisplayContext}
         drilldownsDisabled={drilldownsDisabled}
       />
         </>

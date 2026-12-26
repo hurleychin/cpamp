@@ -25,6 +25,9 @@ import moversPanelSource from './components/MoversPanel.tsx?raw';
 import overviewBreakdownStripSource from './components/OverviewBreakdownStrip.tsx?raw';
 import performanceTabSource from './components/PerformanceTab.tsx?raw';
 import stabilityLanesPanelSource from './components/StabilityLanesPanel.tsx?raw';
+import stabilitySummaryStripSource from './components/StabilitySummaryStrip.tsx?raw';
+import stabilityTabSource from './components/StabilityTab.tsx?raw';
+import telemetryCoverageBannerSource from './components/TelemetryCoverageBanner.tsx?raw';
 import substitutionPairsPanelSource from './components/SubstitutionPairsPanel.tsx?raw';
 import tokenAnatomyStripSource from './components/TokenAnatomyStrip.tsx?raw';
 import usageHookSource from './hooks/useUsageAnalytics.ts?raw';
@@ -157,6 +160,9 @@ describe('usage analytics app wiring', () => {
       modelProviderMatrixPanelSource,
       moversPanelSource,
       stabilityLanesPanelSource,
+      stabilityTabSource,
+      stabilitySummaryStripSource,
+      telemetryCoverageBannerSource,
       substitutionPairsPanelSource,
       heatmapTabSource,
       heatmapDetailPanelSource,
@@ -174,6 +180,7 @@ describe('usage analytics app wiring', () => {
     const enKeys = Object.keys(en.usage_analytics).sort();
     expect(enKeys).toContain('tab_insights');
     expect(enKeys).toContain('tab_performance');
+    expect(enKeys).toContain('tab_stability');
     expect(enKeys).toContain('tab_rhythm');
     expect(enKeys).toContain('heatmap_view_monitoring_details');
     expect(enKeys).toContain('heatmap_before_first_stored');

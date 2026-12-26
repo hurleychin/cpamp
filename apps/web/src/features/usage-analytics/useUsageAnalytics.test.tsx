@@ -771,16 +771,26 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
     expect(latestResult?.trendSeries.comparisonValues).not.toBeNull();
   });
 
-  it('lazy-fetches telemetry only on performance tab, syncs tps_mode/perf_dim/perf_view, and enforces fail-closed sentinel & resolved credential', async () => {
+  it('enables telemetry on insights/performance/stability, pauses on rhythm, syncs tps_mode/perf_dim/perf_view, and enforces fail-closed sentinel & resolved credential', async () => {
     const lastTelemetryCall = () => {
       const calls = useMonitoringAnalyticsTelemetryMock.mock.calls;
       return calls[calls.length - 1]?.[0];
     };
     await mount(['/usage-analytics?tab=insights']);
     expect(lastTelemetryCall()?.enabled).toBe(true);
-    expect(lastTelemetryCall()?.paused).toBe(true);
+    expect(lastTelemetryCall()?.paused).toBe(false);
     expect(lastTelemetryCall()?.keepPreviousData).toBe(true);
     expect(latestResult?.telemetryData?.summary.total_calls).toBe(8);
+
+    act(() => {
+      latestResult?.setActiveTab('rhythm');
+    });
+    expect(lastTelemetryCall()?.paused).toBe(true);
+
+    act(() => {
+      latestResult?.setActiveTab('stability');
+    });
+    expect(lastTelemetryCall()?.paused).toBe(false);
 
     act(() => {
       latestResult?.setActiveTab('performance');
@@ -790,7 +800,6 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
     expect(lastTelemetryCall()?.tpsMode).toBe('exclude_ttft');
     expect(lastTelemetryCall()?.dimension).toBe('model');
     expect(latestResult?.telemetryData?.summary.total_calls).toBe(8);
-
     act(() => {
       latestResult?.setTpsMode('include_ttft');
       latestResult?.setPerfDimension('provider');
@@ -1008,7 +1017,7 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
     expect(initialToMs).toBeGreaterThan(0);
     expect(lastCubeCall()?.paused).toBe(false);
     expect(lastClientsCall()?.paused).toBe(false);
-    expect(lastTelemetryCall()?.paused).toBe(true);
+    expect(lastTelemetryCall()?.paused).toBe(false);
     expect(lastHeatmapCall()?.paused).toBe(true);
 
     // Park the route inside HotRouteHost: every query is paused and URL sync stops.
@@ -1043,7 +1052,7 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
 
     expect(cubeRefresh).toHaveBeenCalledWith({ force: true });
     expect(clientsRefresh).toHaveBeenCalledWith({ force: true });
-    expect(telemetryRefresh).not.toHaveBeenCalled();
+    expect(telemetryRefresh).toHaveBeenCalledWith({ force: true });
     expect(heatmapRefresh).not.toHaveBeenCalled();
     expect(lastCubeCall()?.paused).toBe(false);
     expect(lastClientsCall()?.paused).toBe(false);

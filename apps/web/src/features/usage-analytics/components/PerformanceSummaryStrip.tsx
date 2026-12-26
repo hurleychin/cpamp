@@ -70,22 +70,6 @@ export function PerformanceSummaryStrip({
 }: PerformanceSummaryStripProps) {
   const { t } = useTranslation();
 
-  const totalCalls = summary?.total_calls ?? 0;
-  const failedCalls = summary?.failed_calls ?? 0;
-  const successCalls = Math.max(0, totalCalls - failedCalls);
-  const hasCalls = totalCalls > 0;
-  const successRate = hasCalls && summary ? summary.success_rate : null;
-  const clampedSuccessPct =
-    successRate === null ? 0 : Math.min(100, Math.max(0, successRate));
-  const successTone =
-    !hasCalls || successRate === null
-      ? 'neutral'
-      : failedCalls > 0 && successRate < 80
-        ? 'danger'
-        : failedCalls > 0 && successRate < 95
-          ? 'warn'
-          : 'good';
-
   const distributionCells: DistributionCellConfig[] = [
     {
       id: 'tps',
@@ -122,105 +106,11 @@ export function PerformanceSummaryStrip({
 
   return (
     <section
-      className={panelStyles.summaryStrip}
+      className={`${panelStyles.summaryStrip} ${panelStyles.summaryStrip3}`}
       aria-label={t('usage_analytics.telemetry_strip_aria')}
       data-testid="telemetry-kpi-grid"
     >
-      {/* Zone 1: Success Rate */}
-      <div className={panelStyles.stripCell} data-testid="telemetry-summary-success">
-        <div className={panelStyles.stripHeader}>
-          <span className={panelStyles.stripTitleGroup}>
-            <span
-              className={[
-                panelStyles.stripDot,
-                successTone === 'danger'
-                  ? panelStyles.stripDotDanger
-                  : successTone === 'warn'
-                    ? panelStyles.stripDotWarning
-                    : successTone === 'good'
-                      ? panelStyles.stripDotSuccess
-                      : panelStyles.stripDotNeutral,
-              ].join(' ')}
-              aria-hidden="true"
-            />
-            <span className={panelStyles.stripTitle}>{t('usage_analytics.col_success_rate')}</span>
-          </span>
-          <span className={panelStyles.stripMetaCount}>
-            {hasCalls
-              ? t('usage_analytics.telemetry_strip_total_calls', {
-                  total: formatCompactNumber(totalCalls),
-                })
-              : UNAVAILABLE_COST_DISPLAY}
-          </span>
-        </div>
-
-        <div className={panelStyles.stripHeroRow}>
-          <strong
-            className={[
-              panelStyles.stripHeroValue,
-              successTone === 'danger'
-                ? panelStyles.stripHeroDanger
-                : successTone === 'warn'
-                  ? panelStyles.stripHeroWarning
-                  : '',
-            ]
-              .filter(Boolean)
-              .join(' ')}
-          >
-            {successRate !== null ? `${successRate.toFixed(1)}%` : UNAVAILABLE_COST_DISPLAY}
-          </strong>
-        </div>
-
-        <div className={panelStyles.stripGaugeTrack} aria-hidden="true">
-          {hasCalls ? (
-            <>
-              <div
-                className={panelStyles.stripRatioSuccess}
-                style={{ width: `${clampedSuccessPct.toFixed(2)}%` }}
-              />
-              {failedCalls > 0 ? (
-                <div
-                  className={
-                    successTone === 'danger'
-                      ? panelStyles.stripRatioDanger
-                      : panelStyles.stripRatioWarning
-                  }
-                  style={{ width: `${Math.max(1.5, 100 - clampedSuccessPct).toFixed(2)}%` }}
-                />
-              ) : null}
-            </>
-          ) : null}
-        </div>
-
-        <div className={panelStyles.stripFooter}>
-          {hasCalls ? (
-            <>
-              <span>
-                {t('usage_analytics.telemetry_strip_success_count', {
-                  count: formatCompactNumber(successCalls),
-                })}
-              </span>
-              <span
-                className={
-                  failedCalls > 0 && successRate !== null && successRate < 95
-                    ? successTone === 'danger'
-                      ? panelStyles.stripFooterDanger
-                      : panelStyles.stripFooterWarning
-                    : undefined
-                }
-              >
-                {t('usage_analytics.telemetry_strip_failed_count', {
-                  count: formatCompactNumber(failedCalls),
-                })}
-              </span>
-            </>
-          ) : (
-            <span>{t('usage_analytics.telemetry_kpi_no_samples')}</span>
-          )}
-        </div>
-      </div>
-
-      {/* Zones 2–4: TPS / TTFT / Total Latency */}
+      {/* Zones 1–3: TPS / TTFT / Total Latency */}
       {distributionCells.map((cell) => {
         const stats = cell.stats;
         const hasSamples = Boolean(stats && stats.samples > 0);

@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { IconTriangleAlert } from '@/components/ui/icons';
 import {
   ChartCardSkeleton,
   MetricSummaryGridSkeleton,
@@ -18,6 +19,7 @@ import {
 import { EntityBreakdownWorkbench } from './EntityBreakdownWorkbench';
 import type { EntityDrawerTarget } from './EntityDetailDrawer';
 import { HeadlineMetricTiles } from './HeadlineMetricTiles';
+import { MoversPanel } from './MoversPanel';
 import { OverviewBreakdownStrip } from './OverviewBreakdownStrip';
 import styles from '../UsageAnalyticsPage.module.scss';
 export interface InsightsTabProps {
@@ -280,6 +282,37 @@ export function InsightsTab({ usage, onInspectEntity }: InsightsTabProps) {
         }}
         onNodeClick={handleSankeyNodeClick}
       />
+
+      {usage.telemetryError ? (
+        <div className={styles.alertPanel} role="alert" data-testid="insights-movers-error">
+          <IconTriangleAlert size={16} />
+          <div>
+            <strong>{t('usage_analytics.telemetry_error_title')}</strong>
+            <span>{usage.telemetryError}</span>
+          </div>
+        </div>
+      ) : null}
+
+      {usage.telemetryLoading && !usage.telemetryData ? (
+        <ChartCardSkeleton
+          height={220}
+          label={t('common.loading')}
+          testId="insights-movers-skeleton"
+        />
+      ) : usage.telemetryData ? (
+        <MoversPanel
+          movers={usage.telemetryData.movers}
+          dimension={usage.telemetryData.dimension ?? usage.perfDimension}
+          selectedDimension={
+            usage.telemetryTransitioning
+              ? usage.perfDimension
+              : (usage.telemetryData.dimension ?? usage.perfDimension)
+          }
+          onDimensionChange={usage.setPerfDimension}
+          isTransitioning={Boolean(usage.telemetryTransitioning)}
+          credentialDisplayContext={usage.credentialDisplayContext}
+        />
+      ) : null}
     </div>
   );
 }

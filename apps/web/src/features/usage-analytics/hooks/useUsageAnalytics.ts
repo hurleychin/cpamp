@@ -179,6 +179,7 @@ export interface UseUsageAnalyticsReturn {
   analyticsSecurityScopeKey: string;
   clientsLoading: boolean;
   telemetryLoading: boolean;
+  telemetryTransitioning?: boolean;
   apiKeyResolutionFailed: boolean;
   error: string;
   clientsError: string;
@@ -759,7 +760,7 @@ export function useUsageAnalytics(
     filters: telemetryServerFilters,
     dataScopeKey: telemetryScopeKey,
     enabled: canFetchAnalytics,
-    paused: routePaused || activeTabState !== 'performance',
+    paused: routePaused || activeTabState === 'rhythm',
     keepPreviousData: true,
     securityScopeKey: analyticsSecurityScopeKey,
     allowWhenDisabled: true,
@@ -1443,7 +1444,8 @@ export function useUsageAnalytics(
     if (activeTabState === 'insights') {
       void cubeQuery.refresh({ force: true });
       void clientsQuery.refresh({ force: true });
-    } else if (activeTabState === 'performance') {
+      void telemetryQuery.refresh({ force: true });
+    } else if (activeTabState === 'performance' || activeTabState === 'stability') {
       void telemetryQuery.refresh({ force: true });
     } else if (activeTabState === 'rhythm') {
       void heatmapQuery.refresh({ force: true });
@@ -1475,10 +1477,11 @@ export function useUsageAnalytics(
     }
   }, [isRouteActive]);
 
+  const isTelemetryTab = activeTabState === 'performance' || activeTabState === 'stability';
   const activeQuery =
     activeTabState === 'rhythm'
       ? heatmapQuery
-      : activeTabState === 'performance'
+      : isTelemetryTab
         ? telemetryQuery
         : cubeQuery;
   const cubeDataStale = canFetchAnalytics ? cubeQuery.dataStale : false;
@@ -1487,13 +1490,13 @@ export function useUsageAnalytics(
   const activeDataStale =
     activeTabState === 'insights'
       ? cubeDataStale
-      : activeTabState === 'performance'
+      : isTelemetryTab
         ? telemetryDataStale
         : heatmapDataStale;
   const isTransitioning =
     activeTabState === 'insights'
       ? cubeQuery.isTransitioning
-      : activeTabState === 'performance'
+      : isTelemetryTab
         ? telemetryQuery.isTransitioning
         : heatmapQuery.isTransitioning;
   const cubeCompareMode: AnalyticsCubeCompareMode =
@@ -1507,13 +1510,11 @@ export function useUsageAnalytics(
       ? rhythmCubeLoaded
         ? (cubeData?.coverage ?? (heatmapFresh ? heatmapResponseData?.coverage : null) ?? null)
         : (heatmapFresh ? (heatmapResponseData?.coverage ?? null) : null)
-      : activeTabState === 'performance'
+      : isTelemetryTab
         ? (telemetryData?.coverage.analytics_coverage ??
           (!cubeQuery.dataStale ? cubeData?.coverage : null) ??
           null)
-        : (cubeData?.coverage ??
-            (!telemetryQuery.dataStale ? telemetryData?.coverage.analytics_coverage : null) ??
-            null);
+        : (cubeData?.coverage ?? null);
   const pricingUnavailable =
     activeTabState === 'rhythm'
       ? rhythmCubeLoaded
@@ -1617,10 +1618,7 @@ export function useUsageAnalytics(
     bounds,
     resolvedGranularity,
     browserTimeZone,
-    loading:
-      activeTabState === 'performance'
-        ? cubeQuery.loading || telemetryQuery.loading
-        : activeQuery.loading,
+    loading: isTelemetryTab ? cubeQuery.loading || telemetryQuery.loading : activeQuery.loading,
     isTransitioning,
     cubeDataStale,
     telemetryDataStale,
@@ -1629,6 +1627,7 @@ export function useUsageAnalytics(
     analyticsSecurityScopeKey,
     clientsLoading: clientsQuery.loading,
     telemetryLoading: telemetryQuery.loading,
+    telemetryTransitioning: telemetryQuery.isTransitioning,
     apiKeyResolutionFailed,
     error:
       (activeTabState === 'rhythm'
@@ -1639,14 +1638,12 @@ export function useUsageAnalytics(
     clientsError: clientsQuery.error,
     telemetryError: telemetryQuery.error,
     enabled: activeQuery.enabled,
-    unavailableReason:
-      activeTabState === 'performance'
-        ? cubeQuery.unavailableReason || telemetryQuery.unavailableReason
-        : activeQuery.unavailableReason,
-    lastRefreshedAt:
-      activeTabState === 'performance'
-        ? (telemetryQuery.lastRefreshedAt ?? cubeQuery.lastRefreshedAt)
-        : activeQuery.lastRefreshedAt,
+    unavailableReason: isTelemetryTab
+      ? cubeQuery.unavailableReason || telemetryQuery.unavailableReason
+      : activeQuery.unavailableReason,
+    lastRefreshedAt: isTelemetryTab
+      ? (telemetryQuery.lastRefreshedAt ?? cubeQuery.lastRefreshedAt)
+      : activeQuery.lastRefreshedAt,
     refresh,
     apiKeyDisplayMap,
     credentialDisplayContext,

@@ -1027,6 +1027,10 @@ td.colAction {
   overflow: hidden;
 }
 
+.summaryStrip3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .stripCell {
   position: relative;
   display: flex;
@@ -1291,18 +1295,49 @@ td.colAction {
   font-weight: 600;
 }
 
+.stripFooterSuccess {
+  color: color-mix(in srgb, var(--data-badge-success-text) 65%, var(--text-primary));
+  font-weight: 500;
+}
+
+.stripFooterEllipsis {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (max-width: 1024px) {
   .summaryStrip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .stripCell:nth-child(2) {
+  .summaryStrip3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .summaryStrip:not(.summaryStrip3) .stripCell:nth-child(2) {
     border-right: 0;
   }
 
-  .stripCell:nth-child(1),
-  .stripCell:nth-child(2) {
+  .summaryStrip:not(.summaryStrip3) .stripCell:nth-child(1),
+  .summaryStrip:not(.summaryStrip3) .stripCell:nth-child(2) {
     border-bottom: 1px solid var(--border-secondary);
+  }
+}
+
+@media (max-width: 820px) {
+  .summaryStrip3 {
+    grid-template-columns: 1fr;
+  }
+
+  .summaryStrip3 .stripCell {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-secondary);
+  }
+
+  .summaryStrip3 .stripCell:last-child {
+    border-bottom: 0;
   }
 }
 

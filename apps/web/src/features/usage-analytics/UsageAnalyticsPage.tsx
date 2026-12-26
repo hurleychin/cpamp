@@ -12,6 +12,7 @@ import { HeatmapTab } from './components/HeatmapTab';
 import { InsightsTab } from './components/InsightsTab';
 import { MonitoringPausedNotice } from './components/MonitoringPausedNotice';
 import { PerformanceTab } from './components/PerformanceTab';
+import { StabilityTab } from './components/StabilityTab';
 import { useUsageAnalytics } from './hooks/useUsageAnalytics';
 import { buildUsageAnalyticsCsvExport } from './model/csvExport';
 import { PricingUnavailableContext } from './model/displayHelpers';
@@ -33,7 +34,11 @@ function UsageAnalyticsPageInner() {
     : true;
   useHeaderRefresh(usage.refresh, isCurrentLayer);
 
-  const drawerScopeKey = `${usage.analyticsSecurityScopeKey ?? ''}|${usage.activeTab}|${usage.cube ? '1' : '0'}|${usage.telemetryData ? '1' : '0'}|${usage.cubeDataStale ? '1' : '0'}`;
+  const drawerScopeKey = `${usage.analyticsSecurityScopeKey ?? ''}|${usage.activeTab}|${
+    usage.activeTab === 'insights'
+      ? `${usage.cube ? '1' : '0'}|${usage.cubeDataStale ? '1' : '0'}`
+      : `${usage.telemetryData ? '1' : '0'}|${usage.telemetryDataStale ? '1' : '0'}`
+  }`;
   const [drawerState, setDrawerState] = useState<{
     scopeKey: string;
     target: EntityDrawerTarget | null;
@@ -126,11 +131,12 @@ function UsageAnalyticsPageInner() {
   );
 
   const isInsightsTab = usage.activeTab === 'insights';
+  const isTelemetryTab = usage.activeTab === 'performance' || usage.activeTab === 'stability';
   const errorMessage = usage.apiKeyResolutionFailed
     ? t('usage_analytics.api_key_deep_link_error')
     : usage.error;
   const showTelemetryError =
-    usage.activeTab === 'performance' &&
+    isTelemetryTab &&
     Boolean(usage.telemetryError) &&
     usage.telemetryError !== errorMessage;
   const showEmptyWorkspaceBanner =
@@ -143,7 +149,7 @@ function UsageAnalyticsPageInner() {
         usage.summary.requestCount === 0 &&
         usage.heatmap.length === 0 &&
         !(usage.rhythmCoaxialBuckets?.some((b) => b.calls > 0))
-      : usage.activeTab === 'performance'
+      : isTelemetryTab
         ? !usage.telemetryLoading &&
           !usage.isCubeFiltered &&
           (usage.telemetryData?.summary.total_calls ?? 0) === 0
@@ -252,6 +258,10 @@ function UsageAnalyticsPageInner() {
                 onMatrixViewModeChange={setPerfTableView}
                 suppressErrorBanner
               />
+            ) : null}
+
+            {usage.activeTab === 'stability' ? (
+              <StabilityTab usage={usage} suppressErrorBanner />
             ) : null}
 
             {usage.activeTab === 'rhythm' ? (
