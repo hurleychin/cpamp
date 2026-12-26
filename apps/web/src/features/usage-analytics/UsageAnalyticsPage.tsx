@@ -138,7 +138,11 @@ function UsageAnalyticsPageInner() {
     !errorMessage &&
     !showTelemetryError &&
     (usage.activeTab === 'rhythm'
-      ? usage.summary.requestCount === 0 && usage.heatmap.length === 0
+      ? !usage.rhythmCubeLoading &&
+        !usage.rhythmCubeError &&
+        usage.summary.requestCount === 0 &&
+        usage.heatmap.length === 0 &&
+        !(usage.rhythmCoaxialBuckets?.some((b) => b.calls > 0))
       : usage.activeTab === 'performance'
         ? !usage.telemetryLoading &&
           !usage.isCubeFiltered &&

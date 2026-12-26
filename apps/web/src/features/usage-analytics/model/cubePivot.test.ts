@@ -934,4 +934,137 @@ describe('cubePivot', () => {
     const sankeyNet = computeSankeyFlow(cube.rows, cube.dims, 'tokens', 8, undefined, 'Other', 'net');
     expect(sankeyNet.totalValue).toBe(headlineNet.totalTokens);
   });
+
+  it('AC-01: conserves Top 5 + Other totals and supports pinning up to 5 specific series', () => {
+    const b0 = Date.UTC(2026, 11, 25, 10, 0, 0);
+    const dims = {
+      models: ['m1', 'm2', 'm3', 'm4', 'm5', 'm6'],
+      providers: ['p1'],
+      api_keys: ['sha256:k1'],
+      credentials: ['cred1'],
+    };
+    // 6 models summing to exactly 100 calls, 6th has 8 calls
+    const counts = [28, 22, 18, 14, 10, 8];
+    const rows = counts.map((calls, mIdx) => {
+      const r = new Array<number>(24).fill(0);
+      r[0] = b0;
+      r[1] = mIdx;
+      r[6] = calls;
+      return r;
+    });
+
+    const defaultTrend = computeTrendSeries(rows, dims, 'calls', 'model', 5, null, {
+      granularity: 'hour',
+      otherLabel: 'Other',
+    });
+    expect(defaultTrend.availableGroups).toHaveLength(6);
+    expect(defaultTrend.series).toHaveLength(6); // 5 + Other
+    const otherSeries = defaultTrend.series.find((s) => s.isOther);
+    expect(otherSeries?.totalValue).toBe(8);
+    const totalSum = defaultTrend.series.reduce((sum, s) => sum + s.totalValue, 0);
+    expect(totalSum).toBe(100);
+
+    // Pin m6 and m2 explicitly; remaining 4 models must fold into Other = 100 - (8 + 22) = 70
+    const pinnedTrend = computeTrendSeries(rows, dims, 'calls', 'model', 5, null, {
+      granularity: 'hour',
+      otherLabel: 'Other',
+      pinnedIds: ['model:m6', 'model:m2'],
+    });
+    expect(pinnedTrend.series.map((s) => s.id)).toEqual(['model:m6', 'model:m2', 'model:__other__']);
+    expect(pinnedTrend.series[0].totalValue).toBe(8);
+    expect(pinnedTrend.series[1].totalValue).toBe(22);
+    expect(pinnedTrend.series[2].totalValue).toBe(70);
+  });
+
+  it('computes extended Key x Model matrix metrics and recomputes row/column totals from raw sums', () => {
+    const b0 = Date.UTC(2026, 11, 25, 10, 0, 0);
+    const dims = {
+      models: ['claude-sonnet-4', 'gpt-5.2'],
+      providers: ['anthropic', 'openai'],
+      api_keys: ['sha256:k1', 'sha256:k2'],
+      credentials: ['cred1'],
+    };
+    const mk = (
+      keyIdx: number,
+      modelIdx: number,
+      vals: {
+        calls: number;
+        priced: number;
+        cost: number;
+        tokens: number;
+        input: number;
+        cacheRead: number;
+        ttftSum: number;
+        ttftSamples: number;
+        streamOut: number;
+        streamDecodeMs: number;
+      }
+    ) => {
+      const r = new Array<number>(24).fill(0);
+      r[0] = b0;
+      r[1] = modelIdx;
+      r[3] = keyIdx;
+      r[6] = vals.calls;
+      r[7] = vals.input;
+      r[11] = vals.cacheRead;
+      r[14] = vals.tokens;
+      r[15] = vals.cost;
+      r[16] = vals.priced;
+      r[19] = vals.ttftSum;
+      r[20] = vals.ttftSamples;
+      r[21] = vals.streamDecodeMs > 0 ? vals.calls : 0;
+      r[22] = vals.streamOut;
+      r[23] = vals.streamDecodeMs;
+      return r;
+    };
+
+    const rows = [
+      // Fully priced cell: $6 for 2M tokens => $3/1M, cache hit 50%, TTFT 200ms, TPS 50
+      mk(0, 0, {
+        calls: 2,
+        priced: 2,
+        cost: 6,
+        tokens: 2_000_000,
+        input: 1_000_000,
+        cacheRead: 500_000,
+        ttftSum: 400,
+        ttftSamples: 2,
+        streamOut: 500,
+        streamDecodeMs: 10_000,
+      }),
+      // Partially priced cell (1 of 2 priced): $/1M MUST be null (strict denominator guard!)
+      mk(0, 1, {
+        calls: 2,
+        priced: 1,
+        cost: 2,
+        tokens: 1_000_000,
+        input: 1_000_000,
+        cacheRead: 100_000,
+        ttftSum: 800,
+        ttftSamples: 2,
+        streamOut: 0,
+        streamDecodeMs: 0,
+      }),
+    ];
+
+    const comp = computeKeyModelComposition(rows, dims, 8, 6);
+    const cell0 = comp.cells['sha256:k1']['claude-sonnet-4'];
+    const cell1 = comp.cells['sha256:k1']['gpt-5.2'];
+    expect(cell0.costPerMillionTokens).toBeCloseTo(3, 6);
+    expect(cell0.costPerCall).toBeCloseTo(3, 6);
+    expect(cell0.cacheHitRate).toBeCloseTo(0.5, 6);
+    expect(cell0.avgTtftMs).toBeCloseTo(200, 6);
+    expect(cell0.avgTps).toBeCloseTo(50, 6);
+
+    expect(cell1.costPerMillionTokens).toBeNull();
+    expect(cell1.costPerCall).toBeCloseTo(2, 6);
+    expect(cell1.avgTps).toBeNull();
+
+    // Row total recomputed from raw sums: (500k + 100k) / 2M = 30%, TTFT = (400+800)/4 = 300ms
+    const rowTotal = comp.rowTotals?.['sha256:k1'];
+    expect(rowTotal?.cacheHitRate).toBeCloseTo(0.3, 6);
+    expect(rowTotal?.avgTtftMs).toBeCloseTo(300, 6);
+    expect(rowTotal?.costPerMillionTokens).toBeNull(); // partial pricing at row level too
+    expect(comp.grandTotal?.calls).toBe(4);
+  });
 });

@@ -16,8 +16,11 @@ import {
   formatUsageUsd,
   type CubeEntityRankings,
   type CubeEntityRow,
+  type KeyModelCompositionCell,
   type KeyModelCompositionResult,
+  type KeyModelMatrixMetric,
 } from '../model/cubePivot';
+import { AnalyticsEntityIcon } from './AnalyticsEntityIcon';
 import { resolveAnalyticsEntityIcon } from '../model/entityIcons';
 import { maskApiKeyHash } from '../model/filters';
 import type {
@@ -219,6 +222,9 @@ export function EntityBreakdownWorkbench({
     dir: 'desc' | 'asc';
   }>({ key: 'calls', dir: 'desc' });
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [matrixMetricOverride, setMatrixMetricOverride] = useState<KeyModelMatrixMetric | null>(
+    null
+  );
 
   const clientRows = useMemo(() => clientsData?.categories ?? [], [clientsData?.categories]);
   const clientCoverage = clientsData?.coverage;
@@ -774,95 +780,310 @@ export function EntityBreakdownWorkbench({
             />
           </div>
         ) : (
-          <div className={styles.workbenchMatrixWrap}>
-            <p className={styles.matrixBasisNote} data-testid="key-model-matrix-basis-note">
-              {matrixHeatUsesCost
-                ? t('usage_analytics.key_matrix_basis_cost')
-                : t('usage_analytics.key_matrix_basis_calls')}
-            </p>
-            <div className={styles.tableWrap}>
-              <table className={styles.matrixTable} data-testid="key-model-matrix">
-                <thead>
-                  <tr>
-                    <th>{t('usage_analytics.col_api_key')}</th>
-                    {composition.models.map((modelCol) => (
-                      <th key={modelCol.modelId}>{modelCol.label}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {composition.keys.map((keyRow) => (
-                    <tr key={keyRow.keyId}>
-                      <th scope="row" className={styles.matrixRowHeader}>
-                        {keyRow.label}
-                      </th>
-                      {composition.models.map((modelCol) => {
-                        const cell = composition.cells[keyRow.keyId]?.[modelCol.modelId];
-                        const clickable =
-                          Boolean(cell && cell.calls > 0) &&
-                          !modelCol.isOther &&
-                          Boolean(keyRow.filterValue && modelCol.filterValue);
-                        const isPairSelected =
-                          clickable &&
-                          activeFilters.apiKeyHash.toLowerCase() ===
-                            keyRow.filterValue.toLowerCase() &&
-                          activeFilters.model === modelCol.filterValue;
-                        const heatIntensity = Math.min(1, Math.max(0, cell?.heatIntensity ?? 0));
-                        const heatPct = Math.round(5 + heatIntensity * 20);
-                        const shareDisplay =
-                          cell && cell.displaySharePct !== null && cell.displaySharePct !== undefined
-                            ? `${cell.displaySharePct.toFixed(0)}%`
-                            : UNAVAILABLE_COST_DISPLAY;
+          (() => {
+            const costMetricsDisabled = pricingUnavailable || !hasMatrixCost;
+            const defaultMatrixMetric: KeyModelMatrixMetric = matrixHeatUsesCost ? 'cost' : 'tokens';
+            const isCostBasedMetric = (m: KeyModelMatrixMetric) =>
+              m === 'cost' || m === 'costPerCall' || m === 'costPerMillionTokens';
+            const activeMatrixMetric: KeyModelMatrixMetric =
+              matrixMetricOverride && !(costMetricsDisabled && isCostBasedMetric(matrixMetricOverride))
+                ? matrixMetricOverride
+                : defaultMatrixMetric;
+            const matrixMetricTabs: ReadonlyArray<SegmentedTabItem<KeyModelMatrixMetric>> = [
+              {
+                id: 'cost',
+                label: t('usage_analytics.key_matrix_metric_cost'),
+                disabled: costMetricsDisabled,
+              },
+              { id: 'tokens', label: t('usage_analytics.metric_total_tokens') },
+              { id: 'calls', label: t('usage_analytics.key_matrix_metric_calls') },
+              { id: 'cacheHitRate', label: t('usage_analytics.key_matrix_metric_cache') },
+              {
+                id: 'costPerCall',
+                label: t('usage_analytics.key_matrix_metric_cost_per_call'),
+                disabled: costMetricsDisabled,
+              },
+              {
+                id: 'costPerMillionTokens',
+                label: t('usage_analytics.key_matrix_metric_cost_per_m'),
+                disabled: costMetricsDisabled,
+              },
+              { id: 'avgTtftMs', label: t('usage_analytics.key_matrix_metric_ttft') },
+              { id: 'avgTps', label: t('usage_analytics.key_matrix_metric_tps') },
+            ];
+            const getCellMetricValue = (
+              cell: KeyModelCompositionCell | undefined
+            ): number | null => {
+              if (!cell || cell.calls === 0) return null;
+              if (activeMatrixMetric === 'cost') {
+                return cell.pricedCalls > 0 && cell.costUsd !== null ? cell.costUsd : null;
+              }
+              if (activeMatrixMetric === 'tokens') return cell.totalTokens;
+              if (activeMatrixMetric === 'calls') return cell.calls;
+              if (activeMatrixMetric === 'cacheHitRate') return cell.cacheHitRate ?? null;
+              if (activeMatrixMetric === 'costPerCall') return cell.costPerCall ?? null;
+              if (activeMatrixMetric === 'costPerMillionTokens') {
+                return cell.costPerMillionTokens ?? null;
+              }
+              if (activeMatrixMetric === 'avgTtftMs') return cell.avgTtftMs ?? null;
+              return cell.avgTps ?? null;
+            };
+            const formatCellMetricValue = (value: number | null): string => {
+              if (value === null || !Number.isFinite(value)) return UNAVAILABLE_COST_DISPLAY;
+              if (activeMatrixMetric === 'cost' || activeMatrixMetric === 'costPerCall') {
+                return formatUsageUsd(value);
+              }
+              if (activeMatrixMetric === 'costPerMillionTokens') {
+                return `${formatUsageUsd(value)}/M`;
+              }
+              if (activeMatrixMetric === 'calls' || activeMatrixMetric === 'tokens') {
+                return formatCompactNumber(value);
+              }
+              if (activeMatrixMetric === 'cacheHitRate') return `${(value * 100).toFixed(1)}%`;
+              if (activeMatrixMetric === 'avgTtftMs') return formatDurationMs(value);
+              return `${value.toFixed(1)} tok/s`;
+            };
+            const formatCellSubline = (
+              cell: KeyModelCompositionCell,
+              keyTotalTokens: number,
+              keyTotalCost: number
+            ): string => {
+              if (activeMatrixMetric === 'cost') {
+                const shareDisplay =
+                  pricingUnavailable || cell.costUsd === null || keyTotalCost <= 0
+                    ? UNAVAILABLE_COST_DISPLAY
+                    : `${((cell.costUsd / keyTotalCost) * 100).toFixed(0)}%`;
+                return `${formatCompactNumber(cell.calls)} · ${shareDisplay}`;
+              }
+              if (activeMatrixMetric === 'calls') {
+                const callsShare =
+                  cell.callsSharePct !== undefined
+                    ? `${cell.callsSharePct.toFixed(0)}%`
+                    : UNAVAILABLE_COST_DISPLAY;
+                return `${formatCompactNumber(cell.calls)} · ${callsShare}`;
+              }
+              if (activeMatrixMetric === 'tokens') {
+                const tokShare =
+                  keyTotalTokens > 0
+                    ? `${((cell.totalTokens / keyTotalTokens) * 100).toFixed(0)}%`
+                    : UNAVAILABLE_COST_DISPLAY;
+                return `${formatCompactNumber(cell.calls)} · ${tokShare}`;
+              }
+              if (activeMatrixMetric === 'avgTtftMs') {
+                const samples = cell.ttftSamples ?? 0;
+                return samples > 0
+                  ? t('usage_analytics.key_matrix_sub_samples', { count: samples })
+                  : UNAVAILABLE_COST_DISPLAY;
+              }
+              if (activeMatrixMetric === 'avgTps') {
+                const streams = cell.streamCalls ?? 0;
+                return streams > 0
+                  ? t('usage_analytics.key_matrix_sub_streams', { count: streams })
+                  : UNAVAILABLE_COST_DISPLAY;
+              }
+              if (activeMatrixMetric === 'costPerMillionTokens') {
+                return cell.pricedCalls === cell.calls
+                  ? `${formatCompactNumber(cell.totalTokens)} tok`
+                  : t('usage_analytics.key_matrix_partial_pricing');
+              }
+              return `${formatCompactNumber(cell.calls)} ${t('usage_analytics.calls_unit_short')}`;
+            };
+            let maxMetricVal = 0;
+            for (const kRow of composition.keys) {
+              for (const mCol of composition.models) {
+                const v = getCellMetricValue(composition.cells[kRow.keyId]?.[mCol.modelId]);
+                if (v !== null && v > maxMetricVal) maxMetricVal = v;
+              }
+            }
+            const hasSummaryTotals = Boolean(
+              composition.rowTotals && composition.colTotals && composition.grandTotal
+            );
+            return (
+              <div className={styles.workbenchMatrixWrap}>
+                <div className={styles.matrixToolbar}>
+                  <p className={styles.matrixBasisNote} data-testid="key-model-matrix-basis-note">
+                    {activeMatrixMetric === 'cost'
+                      ? t('usage_analytics.key_matrix_basis_cost')
+                      : activeMatrixMetric === 'calls'
+                        ? t('usage_analytics.key_matrix_basis_calls')
+                        : t(`usage_analytics.key_matrix_basis_${activeMatrixMetric}`)}
+                  </p>
+                  <SegmentedTabs<KeyModelMatrixMetric>
+                    ariaLabel={t('usage_analytics.key_matrix_metric_aria')}
+                    items={matrixMetricTabs}
+                    activeTab={activeMatrixMetric}
+                    onChange={setMatrixMetricOverride}
+                    variant="joined"
+                    roleMode="group"
+                    size="sm"
+                    responsiveFullWidth={false}
+                  />
+                </div>
+                <div className={styles.tableWrap}>
+                  <table className={styles.matrixTable} data-testid="key-model-matrix">
+                    <thead>
+                      <tr>
+                        <th>{t('usage_analytics.col_api_key')}</th>
+                        {composition.models.map((modelCol) => (
+                          <th key={modelCol.modelId}>
+                            <span className={styles.matrixColHead}>
+                              {!modelCol.isOther ? (
+                                <AnalyticsEntityIcon
+                                  candidates={[modelCol.label, modelCol.filterValue]}
+                                  kind="model"
+                                  size={14}
+                                />
+                              ) : null}
+                              <span>{modelCol.label}</span>
+                            </span>
+                          </th>
+                        ))}
+                        {hasSummaryTotals ? (
+                          <th className={styles.matrixTotalHeader}>
+                            {t('usage_analytics.key_matrix_total')}
+                          </th>
+                        ) : null}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {composition.keys.map((keyRow) => {
+                        const rowTotalCell = composition.rowTotals?.[keyRow.keyId];
                         return (
-                          <td
-                            key={modelCol.modelId}
-                            className={[
-                              styles.matrixCell,
-                              isPairSelected ? styles.matrixCellActive : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' ')}
-                          >
-                            {cell && cell.calls > 0 ? (
-                              <button
-                                type="button"
-                                className={styles.matrixCellButton}
-                                style={{
-                                  background: `color-mix(in srgb, var(--primary-color) ${heatPct}%, transparent)`,
-                                }}
-                                disabled={!clickable}
-                                aria-pressed={isPairSelected}
-                                onClick={() => {
-                                  if (clickable) {
-                                    onSelectKeyModelPair(keyRow.filterValue, modelCol.filterValue);
-                                  }
-                                }}
-                              >
-                                <strong>
-                                  {hasMatrixCost
-                                    ? cell.pricedCalls === 0 || cell.costUsd === null
-                                      ? UNAVAILABLE_COST_DISPLAY
-                                      : formatUsageUsd(cell.costUsd)
-                                    : formatCompactNumber(cell.totalTokens)}
-                                </strong>
-                                <span>
-                                  {formatCompactNumber(cell.calls)} · {shareDisplay}
-                                </span>
-                              </button>
-                            ) : (
-                              <span className={styles.matrixCellEmpty}>
-                                {UNAVAILABLE_COST_DISPLAY}
-                              </span>
-                            )}
-                          </td>
+                          <tr key={keyRow.keyId}>
+                            <th scope="row" className={styles.matrixRowHeader}>
+                              {keyRow.label}
+                            </th>
+                            {composition.models.map((modelCol) => {
+                              const cell = composition.cells[keyRow.keyId]?.[modelCol.modelId];
+                              const clickable =
+                                Boolean(cell && cell.calls > 0) &&
+                                !modelCol.isOther &&
+                                Boolean(keyRow.filterValue && modelCol.filterValue);
+                              const isPairSelected =
+                                clickable &&
+                                activeFilters.apiKeyHash.toLowerCase() ===
+                                  keyRow.filterValue.toLowerCase() &&
+                                activeFilters.model === modelCol.filterValue;
+                              const metricVal = getCellMetricValue(cell);
+                              const dynamicIntensity =
+                                activeMatrixMetric === 'cost'
+                                  ? matrixHeatUsesCost
+                                    ? Math.min(1, Math.max(0, cell?.heatIntensity ?? 0))
+                                    : 0
+                                  : metricVal !== null && maxMetricVal > 0
+                                    ? Math.min(1, Math.max(0, metricVal / maxMetricVal))
+                                    : 0;
+                              const heatPct =
+                                metricVal !== null ? Math.round(5 + dynamicIntensity * 20) : 0;
+                              const cellTitle =
+                                cell && cell.calls > 0
+                                  ? `${keyRow.label} × ${modelCol.label} · ${formatCellMetricValue(metricVal)} · ${formatCompactNumber(cell.calls)} calls (${cell.pricedCalls}/${cell.calls} priced)`
+                                  : undefined;
+                              return (
+                                <td
+                                  key={modelCol.modelId}
+                                  className={[
+                                    styles.matrixCell,
+                                    isPairSelected ? styles.matrixCellActive : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' ')}
+                                >
+                                  {cell && cell.calls > 0 ? (
+                                    <button
+                                      type="button"
+                                      className={styles.matrixCellButton}
+                                      style={
+                                        heatPct > 0
+                                          ? {
+                                              background: `color-mix(in srgb, var(--primary-color) ${heatPct}%, transparent)`,
+                                            }
+                                          : undefined
+                                      }
+                                      title={cellTitle}
+                                      disabled={!clickable}
+                                      aria-pressed={isPairSelected}
+                                      onClick={() => {
+                                        if (clickable) {
+                                          onSelectKeyModelPair(
+                                            keyRow.filterValue,
+                                            modelCol.filterValue
+                                          );
+                                        }
+                                      }}
+                                    >
+                                      <strong>{formatCellMetricValue(metricVal)}</strong>
+                                      <span>{formatCellSubline(cell, keyRow.totalTokens, keyRow.totalCostUsd ?? 0)}</span>
+                                    </button>
+                                  ) : (
+                                    <span className={styles.matrixCellEmpty}>
+                                      {UNAVAILABLE_COST_DISPLAY}
+                                    </span>
+                                  )}
+                                </td>
+                              );
+                            })}
+                            {hasSummaryTotals ? (
+                              <td className={styles.matrixTotalCell}>
+                                {rowTotalCell && rowTotalCell.calls > 0 ? (
+                                  <div className={styles.matrixTotalContent}>
+                                    <strong>
+                                      {formatCellMetricValue(getCellMetricValue(rowTotalCell))}
+                                    </strong>
+                                    <span>{formatCompactNumber(rowTotalCell.calls)}</span>
+                                  </div>
+                                ) : (
+                                  <span className={styles.matrixCellEmpty}>
+                                    {UNAVAILABLE_COST_DISPLAY}
+                                  </span>
+                                )}
+                              </td>
+                            ) : null}
+                          </tr>
                         );
                       })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                    </tbody>
+                    {hasSummaryTotals && composition.colTotals && composition.grandTotal ? (
+                      <tfoot>
+                        <tr className={styles.matrixTotalRow}>
+                          <th scope="row" className={styles.matrixRowHeader}>
+                            {t('usage_analytics.key_matrix_total')}
+                          </th>
+                          {composition.models.map((modelCol) => {
+                            const colTotalCell = composition.colTotals?.[modelCol.modelId];
+                            return (
+                              <td key={`total-${modelCol.modelId}`} className={styles.matrixTotalCell}>
+                                {colTotalCell && colTotalCell.calls > 0 ? (
+                                  <div className={styles.matrixTotalContent}>
+                                    <strong>
+                                      {formatCellMetricValue(getCellMetricValue(colTotalCell))}
+                                    </strong>
+                                    <span>{formatCompactNumber(colTotalCell.calls)}</span>
+                                  </div>
+                                ) : (
+                                  <span className={styles.matrixCellEmpty}>
+                                    {UNAVAILABLE_COST_DISPLAY}
+                                  </span>
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td className={styles.matrixGrandTotalCell}>
+                            <div className={styles.matrixTotalContent}>
+                              <strong>
+                                {formatCellMetricValue(getCellMetricValue(composition.grandTotal))}
+                              </strong>
+                              <span>{formatCompactNumber(composition.grandTotal.calls)}</span>
+                            </div>
+                          </td>
+                        </tr>
+                      </tfoot>
+                    ) : null}
+                  </table>
+                </div>
+              </div>
+            );
+          })()
         )
       ) : activeDim === 'clients' ? (
         clientsError ? (

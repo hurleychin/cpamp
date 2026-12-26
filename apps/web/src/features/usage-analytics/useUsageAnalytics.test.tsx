@@ -727,7 +727,8 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
       latestResult?.refresh();
     });
     expect(heatmapRefresh).toHaveBeenCalledWith({ force: true });
-    expect(cubeRefresh).not.toHaveBeenCalled();
+    expect(cubeRefresh).toHaveBeenCalledWith({ force: true });
+    expect(clientsRefresh).not.toHaveBeenCalled();
 
     act(() => {
       latestResult?.setActiveTab('insights');
@@ -735,7 +736,7 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
     act(() => {
       latestResult?.refresh();
     });
-    expect(cubeRefresh).toHaveBeenCalledWith({ force: true });
+    expect(cubeRefresh).toHaveBeenCalledTimes(2);
     expect(clientsRefresh).toHaveBeenCalledWith({ force: true });
   });
 
@@ -1084,6 +1085,16 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
     expect(latestResult?.cubeDataStale).toBe(true);
     expect(latestResult?.activeDataStale).toBe(true);
     expect(latestResult?.analyticsSecurityScopeKey).toContain('hash_prod');
+    expect(cubeCall?.securityScopeKey).toBe(latestResult?.analyticsSecurityScopeKey);
+
+    await act(async () => {
+      latestResult?.setFilters({ apiKeyHash: 'hash_staging', apiKeyHashes: ['hash_staging'] });
+      await Promise.resolve();
+    });
+    const cubeCallAfterSwitch =
+      useMonitoringAnalyticsCubeMock.mock.calls[useMonitoringAnalyticsCubeMock.mock.calls.length - 1]?.[0];
+    expect(cubeCallAfterSwitch?.securityScopeKey).toContain('hash_staging');
+    expect(cubeCallAfterSwitch?.securityScopeKey).not.toBe(cubeCall?.securityScopeKey);
 
     await act(async () => {
       latestResult?.setActiveTab('rhythm');

@@ -62,6 +62,14 @@ import {
   normalizeLowerSelectValue,
   resolveUsageGranularity,
 } from '../model/filters';
+import {
+  computeRhythmCoaxialTimeline,
+  computeRhythmDateGrid,
+  computeRhythmWeekdayHourExtended,
+  type RhythmCoaxialBucket,
+  type RhythmDateGridResult,
+  type RhythmWeekdayHourCell,
+} from '../model/rhythmModel';
 import type {
   UsageAnalyticsFiltersState,
   UsageAnalyticsRangeBounds,
@@ -143,6 +151,8 @@ export interface UseUsageAnalyticsReturn {
   setCompare: (compare: boolean) => void;
   anatomyScope: UsageTokenAnatomyScope;
   setAnatomyScope: (scope: UsageTokenAnatomyScope) => void;
+  pinnedTrendSeriesIds?: string[];
+  setPinnedTrendSeriesIds?: (ids: string[]) => void;
   keyComparisonView: UsageKeyComparisonView;
   setKeyComparisonView: (view: UsageKeyComparisonView) => void;
   heatmapMetric: UsageHeatmapMetricKey;
@@ -220,6 +230,12 @@ export interface UseUsageAnalyticsReturn {
   heatmapDetail: UsageHeatmapCellDetail | null;
   heatmapHighlights: UsageHeatmapHighlights;
   facetOptions: CubeFacetOptions;
+  rhythmCoaxialBuckets?: RhythmCoaxialBucket[];
+  rhythmDateGrid?: RhythmDateGridResult;
+  rhythmWeekdayExtended?: RhythmWeekdayHourCell[];
+  rhythmCubeLoading?: boolean;
+  rhythmCubeLoaded?: boolean;
+  rhythmCubeError?: string;
   filterOptions?: MonitoringAnalyticsFilterOptions;
 }
 
@@ -563,6 +579,24 @@ export function useUsageAnalytics(
     [updateDisplayState]
   );
 
+  const [pinnedTrendByGroup, setPinnedTrendByGroup] = useState<
+    Partial<Record<UsageCubeGroupBy, string[]>>
+  >({});
+  const pinnedTrendSeriesIds = useMemo(
+    () => (displayState.groupBy === 'total' ? [] : (pinnedTrendByGroup[displayState.groupBy] ?? [])),
+    [displayState.groupBy, pinnedTrendByGroup]
+  );
+  const setPinnedTrendSeriesIds = useCallback(
+    (ids: string[]) => {
+      const activeGroup = displayState.groupBy;
+      if (activeGroup === 'total') return;
+      setPinnedTrendByGroup((prev) => ({
+        ...prev,
+        [activeGroup]: ids.slice(0, 5),
+      }));
+    },
+    [displayState.groupBy]
+  );
   const setAdvancedOpen = useCallback(
     (advancedOpen: boolean) => {
       updateDisplayState({ advancedOpen });
@@ -663,7 +697,7 @@ export function useUsageAnalytics(
     filters: cubeServerFilters,
     dataScopeKey: cubeScopeKey,
     enabled: canFetchAnalytics,
-    paused: routePaused || activeTabState !== 'insights',
+    paused: routePaused || (activeTabState !== 'insights' && activeTabState !== 'rhythm'),
     keepPreviousData: true,
     securityScopeKey: analyticsSecurityScopeKey,
     allowWhenDisabled: true,
@@ -927,7 +961,7 @@ export function useUsageAnalytics(
         cubeData?.dims ?? EMPTY_CUBE_DIMS,
         effectiveMetric,
         displayState.groupBy,
-        6,
+        5,
         displayState.compare &&
           !(effectiveMetric === 'cost' && trendComparisonPricingUnavailable) &&
           !trendComparisonDisabledForNetTokens
@@ -944,6 +978,7 @@ export function useUsageAnalytics(
           totalLabel,
           otherLabel,
           tokenScope: displayState.anatomyScope,
+          pinnedIds: pinnedTrendSeriesIds,
         }
       ),
     [
@@ -965,6 +1000,7 @@ export function useUsageAnalytics(
       filteredCubeRows,
       isCubeDimensionFiltered,
       otherLabel,
+      pinnedTrendSeriesIds,
       resolvedGranularity,
       totalLabel,
       trendComparisonDisabledForNetTokens,
@@ -1195,7 +1231,10 @@ export function useUsageAnalytics(
   );
 
   // Rhythm / Heatmap adaption
-  const heatmapResponseData = !canFetchAnalytics ? null : heatmapQuery.data;
+  const heatmapResponseData =
+    !canFetchAnalytics || Boolean(heatmapQuery.error) ? null : heatmapQuery.data;
+  const heatmapFresh =
+    Boolean(heatmapResponseData) && !heatmapQuery.dataStale && !heatmapQuery.error;
   const summary = useMemo(
     () => buildUsageSummary(heatmapResponseData?.summary),
     [heatmapResponseData?.summary]
@@ -1408,6 +1447,7 @@ export function useUsageAnalytics(
       void telemetryQuery.refresh({ force: true });
     } else if (activeTabState === 'rhythm') {
       void heatmapQuery.refresh({ force: true });
+      void cubeQuery.refresh({ force: true });
       if (selectedHeatmapDate) {
         void heatmapDateQuery.refresh({ force: true });
       }
@@ -1458,9 +1498,15 @@ export function useUsageAnalytics(
         : heatmapQuery.isTransitioning;
   const cubeCompareMode: AnalyticsCubeCompareMode =
     cubeData?.comparison?.compare_mode ?? 'previous_span';
+  const rhythmCubeLoaded = Boolean(cubeData) && !cubeQuery.dataStale && !cubeQuery.error;
+  const rhythmCubeLoading = Boolean(cubeQuery.loading || cubeQuery.dataStale);
+  const rhythmCubeError = cubeQuery.error ? String(cubeQuery.error) : '';
+
   const activeCoverage =
     activeTabState === 'rhythm'
-      ? (heatmapResponseData?.coverage ?? null)
+      ? rhythmCubeLoaded
+        ? (cubeData?.coverage ?? (heatmapFresh ? heatmapResponseData?.coverage : null) ?? null)
+        : (heatmapFresh ? (heatmapResponseData?.coverage ?? null) : null)
       : activeTabState === 'performance'
         ? (telemetryData?.coverage.analytics_coverage ??
           (!cubeQuery.dataStale ? cubeData?.coverage : null) ??
@@ -1470,13 +1516,71 @@ export function useUsageAnalytics(
             null);
   const pricingUnavailable =
     activeTabState === 'rhythm'
-      ? heatmapPricingUnavailable
+      ? rhythmCubeLoaded
+        ? headlineMetrics.pricingUnavailable
+        : heatmapFresh
+          ? heatmapPricingUnavailable
+          : headlineMetrics.pricingUnavailable
       : headlineMetrics.pricingUnavailable;
   const comparisonPricingUnavailable =
     activeTabState === 'rhythm'
-      ? Boolean(heatmapResponseData?.coverage?.comparison_pricing_unavailable)
+      ? heatmapFresh
+        ? Boolean(heatmapResponseData?.coverage?.comparison_pricing_unavailable)
+        : trendComparisonPricingUnavailable
       : trendComparisonPricingUnavailable;
 
+  const rhythmBounds = useMemo<UsageAnalyticsRangeBounds | null>(() => {
+    if (!rhythmCubeLoaded || !cubeData) return null;
+    if (
+      Number.isFinite(cubeData.window.from_ms) &&
+      Number.isFinite(cubeData.window.to_ms) &&
+      cubeData.window.from_ms < cubeData.window.to_ms
+    ) {
+      return { fromMs: cubeData.window.from_ms, toMs: cubeData.window.to_ms };
+    }
+    return bounds;
+  }, [bounds, cubeData, rhythmCubeLoaded]);
+
+  const rhythmOptions = useMemo(
+    () => ({
+      bounds: rhythmBounds,
+      granularity: (cubeData?.window.granularity ?? resolvedGranularity) as
+        | 'hour'
+        | 'day'
+        | 'week',
+      timeZone: cubeData?.window.timezone || browserTimeZone || undefined,
+      firstStoredMs: heatmapFirstStoredMs,
+      pricingUnavailable,
+      tokenScope: displayState.anatomyScope,
+    }),
+    [
+      browserTimeZone,
+      cubeData?.window.granularity,
+      cubeData?.window.timezone,
+      displayState.anatomyScope,
+      heatmapFirstStoredMs,
+      pricingUnavailable,
+      resolvedGranularity,
+      rhythmBounds,
+    ]
+  );
+
+  const rhythmCoaxialBuckets = useMemo(
+    () =>
+      rhythmCubeLoaded ? computeRhythmCoaxialTimeline(filteredCubeRows, rhythmOptions) : [],
+    [filteredCubeRows, rhythmCubeLoaded, rhythmOptions]
+  );
+
+  const rhythmDateGrid = useMemo(
+    () => (rhythmCubeLoaded ? computeRhythmDateGrid(filteredCubeRows, rhythmOptions) : undefined),
+    [filteredCubeRows, rhythmCubeLoaded, rhythmOptions]
+  );
+
+  const rhythmWeekdayExtended = useMemo(
+    () =>
+      rhythmCubeLoaded ? computeRhythmWeekdayHourExtended(filteredCubeRows, rhythmOptions) : [],
+    [filteredCubeRows, rhythmCubeLoaded, rhythmOptions]
+  );
   return {
     activeTab: activeTabState,
     setActiveTab,
@@ -1562,6 +1666,8 @@ export function useUsageAnalytics(
     headlineMetrics,
     tokenAnatomy,
     trendSeries,
+    pinnedTrendSeriesIds,
+    setPinnedTrendSeriesIds,
     latencyTrendSeries,
     rankings,
     workbenchRankings,
@@ -1587,6 +1693,12 @@ export function useUsageAnalytics(
     heatmapDetail,
     heatmapHighlights,
     facetOptions,
+    rhythmCoaxialBuckets,
+    rhythmDateGrid,
+    rhythmWeekdayExtended,
+    rhythmCubeLoading,
+    rhythmCubeLoaded,
+    rhythmCubeError,
     filterOptions: heatmapResponseData?.filter_options,
   };
 }

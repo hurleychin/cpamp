@@ -149,6 +149,13 @@ export interface CubeTrendSeriesItem {
   latencySamplesByBucket?: number[];
   totalValue: number;
 }
+export interface CubeTrendGroupOption {
+  id: string;
+  label: string;
+  filterValue: string;
+  totalValue: number;
+}
+
 export interface CubeTrendResult {
   buckets: number[];
   bucketLabels: string[];
@@ -156,6 +163,7 @@ export interface CubeTrendResult {
   metric: UsageCubeMetricKey;
   groupBy: UsageCubeGroupBy;
   series: CubeTrendSeriesItem[];
+  availableGroups?: CubeTrendGroupOption[];
   comparisonValues: Array<number | null> | null;
 }
 
@@ -231,15 +239,34 @@ export interface CubeEntityRankings {
   hasPricedCalls: boolean;
 }
 
+export type KeyModelMatrixMetric =
+  | 'cost'
+  | 'tokens'
+  | 'calls'
+  | 'cacheHitRate'
+  | 'costPerCall'
+  | 'costPerMillionTokens'
+  | 'avgTtftMs'
+  | 'avgTps';
+
 export interface KeyModelCompositionCell {
   calls: number;
   failedCalls: number;
   successRate: number;
   totalTokens: number;
+  inputTokens?: number;
+  cacheReadTokens?: number;
+  cacheHitRate?: number | null;
   costUsd: number | null;
   costUsdRaw: number;
   pricedCalls: number;
+  costPerCall?: number | null;
+  costPerMillionTokens?: number | null;
   avgLatencyMs: number | null;
+  avgTtftMs?: number | null;
+  ttftSamples?: number;
+  avgTps?: number | null;
+  streamCalls?: number;
   shareOfKey: number;
   costSharePct?: number;
   callsSharePct?: number;
@@ -268,6 +295,9 @@ export interface KeyModelCompositionResult {
     isOther: boolean;
   }>;
   cells: Record<string, Record<string, KeyModelCompositionCell>>;
+  rowTotals?: Record<string, KeyModelCompositionCell>;
+  colTotals?: Record<string, KeyModelCompositionCell>;
+  grandTotal?: KeyModelCompositionCell;
   series: Array<{
     modelId: string;
     label: string;
@@ -750,6 +780,7 @@ export interface ComputeTrendSeriesOptions {
   totalLabel?: string;
   otherLabel?: string;
   tokenScope?: UsageTokenAnatomyScope;
+  pinnedIds?: readonly string[];
 }
 type TrendBucketAccumulator = {
   calls: number;
@@ -1091,10 +1122,38 @@ export function computeTrendSeries(
     (left, right) => right.rankTotal - left.rankTotal || left.label.localeCompare(right.label)
   );
 
-  const effectiveTopN = groupBy === 'total' ? 1 : Math.max(1, topN);
-  const primaryGroups = sortedGroups.slice(0, effectiveTopN);
-  const tailGroups = sortedGroups.slice(effectiveTopN);
+  const availableGroups: CubeTrendGroupOption[] =
+    groupBy === 'total'
+      ? []
+      : sortedGroups.map((group) => ({
+          id: group.id,
+          label: group.label,
+          filterValue: group.filterValue,
+          totalValue:
+            metric === 'latency'
+              ? group.latencySamples > 0
+                ? group.latencySumMs / group.latencySamples
+                : 0
+              : group.rankTotal,
+        }));
 
+  const effectiveTopN = groupBy === 'total' ? 1 : Math.max(1, topN);
+  const pinnedSet = new Set<string>();
+  const pinnedGroups: typeof sortedGroups = [];
+  if (groupBy !== 'total' && Array.isArray(options.pinnedIds) && options.pinnedIds.length > 0) {
+    for (const rawId of options.pinnedIds) {
+      if (pinnedGroups.length >= effectiveTopN) break;
+      if (!rawId || pinnedSet.has(rawId)) continue;
+      const found = groupMeta.get(rawId);
+      if (!found) continue;
+      pinnedSet.add(rawId);
+      pinnedGroups.push(found);
+    }
+  }
+  const primaryGroups =
+    pinnedGroups.length > 0 ? pinnedGroups : sortedGroups.slice(0, effectiveTopN);
+  const primaryIdSet = new Set(primaryGroups.map((group) => group.id));
+  const tailGroups = sortedGroups.filter((group) => !primaryIdSet.has(group.id));
   const extractMetricValue = (acc: TrendBucketAccumulator | undefined): number | null => {
     if (!acc) {
       return metric === 'latency' ? null : 0;
@@ -1242,6 +1301,7 @@ export function computeTrendSeries(
     metric,
     groupBy,
     series,
+    availableGroups,
     comparisonValues,
   };
 }
@@ -1731,18 +1791,87 @@ export function computeKeyModelComposition(
     string,
     { modelId: string; label: string; filterValue: string; calls: number; tokens: number; costUsdRaw: number }
   >();
-  const pairAcc = new Map<
-    string,
-    {
-      calls: number;
-      failedCalls: number;
-      totalTokens: number;
-      costUsdRaw: number;
-      pricedCalls: number;
-      latencySumMs: number;
-      latencySamples: number;
-    }
-  >();
+  type MatrixMetricsAcc = {
+    calls: number;
+    failedCalls: number;
+    totalTokens: number;
+    inputTokens: number;
+    cacheReadTokens: number;
+    costUsdRaw: number;
+    pricedCalls: number;
+    latencySumMs: number;
+    latencySamples: number;
+    ttftSumMs: number;
+    ttftSamples: number;
+    streamCalls: number;
+    streamOutputTokens: number;
+    streamDecodeMsSum: number;
+  };
+  const createMatrixAcc = (): MatrixMetricsAcc => ({
+    calls: 0,
+    failedCalls: 0,
+    totalTokens: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    costUsdRaw: 0,
+    pricedCalls: 0,
+    latencySumMs: 0,
+    latencySamples: 0,
+    ttftSumMs: 0,
+    ttftSamples: 0,
+    streamCalls: 0,
+    streamOutputTokens: 0,
+    streamDecodeMsSum: 0,
+  });
+  const addToMatrixAcc = (target: MatrixMetricsAcc, source: MatrixMetricsAcc) => {
+    target.calls += source.calls;
+    target.failedCalls += source.failedCalls;
+    target.totalTokens += source.totalTokens;
+    target.inputTokens += source.inputTokens;
+    target.cacheReadTokens += source.cacheReadTokens;
+    target.costUsdRaw += source.costUsdRaw;
+    target.pricedCalls += source.pricedCalls;
+    target.latencySumMs += source.latencySumMs;
+    target.latencySamples += source.latencySamples;
+    target.ttftSumMs += source.ttftSumMs;
+    target.ttftSamples += source.ttftSamples;
+    target.streamCalls += source.streamCalls;
+    target.streamOutputTokens += source.streamOutputTokens;
+    target.streamDecodeMsSum += source.streamDecodeMsSum;
+  };
+  const finalizeMatrixCell = (acc: MatrixMetricsAcc): KeyModelCompositionCell => ({
+    calls: acc.calls,
+    failedCalls: acc.failedCalls,
+    successRate: acc.calls > 0 ? (acc.calls - acc.failedCalls) / acc.calls : 0,
+    totalTokens: acc.totalTokens,
+    inputTokens: acc.inputTokens,
+    cacheReadTokens: acc.cacheReadTokens,
+    cacheHitRate: acc.inputTokens > 0 ? acc.cacheReadTokens / acc.inputTokens : null,
+    costUsd: !pricingUnavailable && acc.pricedCalls > 0 ? acc.costUsdRaw : null,
+    costUsdRaw: acc.costUsdRaw,
+    pricedCalls: acc.pricedCalls,
+    costPerCall:
+      !pricingUnavailable && acc.pricedCalls > 0 ? acc.costUsdRaw / acc.pricedCalls : null,
+    costPerMillionTokens:
+      !pricingUnavailable && acc.calls > 0 && acc.pricedCalls === acc.calls && acc.totalTokens > 0
+        ? (acc.costUsdRaw * 1_000_000) / acc.totalTokens
+        : null,
+    avgLatencyMs: acc.latencySamples > 0 ? acc.latencySumMs / acc.latencySamples : null,
+    avgTtftMs: acc.ttftSamples > 0 ? acc.ttftSumMs / acc.ttftSamples : null,
+    ttftSamples: acc.ttftSamples,
+    avgTps:
+      acc.streamDecodeMsSum > 0
+        ? acc.streamOutputTokens / (acc.streamDecodeMsSum / 1000)
+        : null,
+    streamCalls: acc.streamCalls,
+    shareOfKey: 0,
+    costSharePct: 0,
+    callsSharePct: 0,
+    displaySharePct: 0,
+    heatIntensity: 0,
+  });
+
+  const pairAcc = new Map<string, MatrixMetricsAcc>();
 
   let grandPricedCalls = 0;
   for (const row of rows) {
@@ -1757,10 +1886,17 @@ export function computeKeyModelComposition(
     const calls = num(row, CUBE_COL.CALLS);
     const failedCalls = num(row, CUBE_COL.FAILED) !== 0 ? calls : 0;
     const tokens = rowEffectiveTokens(row, tokenScope);
+    const inputTokens = num(row, CUBE_COL.INPUT_TOKENS);
+    const cacheReadTokens = num(row, CUBE_COL.CACHE_READ_TOKENS);
     const costUsdRaw = num(row, CUBE_COL.COST_USD);
     const pricedCalls = num(row, CUBE_COL.PRICED_CALLS);
     const latSum = num(row, CUBE_COL.LATENCY_SUM_MS);
     const latSamples = num(row, CUBE_COL.LATENCY_SAMPLES);
+    const ttftSum = num(row, CUBE_COL.TTFT_SUM_MS);
+    const ttftSamples = num(row, CUBE_COL.TTFT_SAMPLES);
+    const streamCalls = num(row, CUBE_COL.STREAM_CALLS);
+    const streamOut = num(row, CUBE_COL.STREAM_OUTPUT_TOKENS);
+    const streamDecode = num(row, CUBE_COL.STREAM_DECODE_MS_SUM);
     grandPricedCalls += pricedCalls;
 
     let kEntry = keyTotals.get(keyId);
@@ -1801,26 +1937,24 @@ export function computeKeyModelComposition(
     const pairKey = `${keyId}::${modelId}`;
     let pEntry = pairAcc.get(pairKey);
     if (!pEntry) {
-      pEntry = {
-        calls: 0,
-        failedCalls: 0,
-        totalTokens: 0,
-        costUsdRaw: 0,
-        pricedCalls: 0,
-        latencySumMs: 0,
-        latencySamples: 0,
-      };
+      pEntry = createMatrixAcc();
       pairAcc.set(pairKey, pEntry);
     }
     pEntry.calls += calls;
     pEntry.failedCalls += failedCalls;
     pEntry.totalTokens += tokens;
+    pEntry.inputTokens += inputTokens;
+    pEntry.cacheReadTokens += cacheReadTokens;
     pEntry.costUsdRaw += costUsdRaw;
     pEntry.pricedCalls += pricedCalls;
     pEntry.latencySumMs += latSum;
     pEntry.latencySamples += latSamples;
+    pEntry.ttftSumMs += ttftSum;
+    pEntry.ttftSamples += ttftSamples;
+    pEntry.streamCalls += streamCalls;
+    pEntry.streamOutputTokens += streamOut;
+    pEntry.streamDecodeMsSum += streamDecode;
   }
-
   const hasCost = !pricingUnavailable && grandPricedCalls > 0;
   const sortByScore = <T extends { totalCostUsdRaw?: number; costUsdRaw?: number; totalCalls?: number; calls?: number; label: string }>(
     list: T[]
@@ -1869,53 +2003,45 @@ export function computeKeyModelComposition(
   }
 
   const cells: Record<string, Record<string, KeyModelCompositionCell>> = {};
+  const rowTotals: Record<string, KeyModelCompositionCell> = {};
+  const colAccMap: Record<string, MatrixMetricsAcc> = {};
+  for (const modelCol of models) {
+    colAccMap[modelCol.modelId] = createMatrixAcc();
+  }
+  const grandAcc = createMatrixAcc();
+
   for (const keyRow of keys) {
-    const rowCells: Record<string, KeyModelCompositionCell> = {};
-    const latAcc: Record<string, { sum: number; samples: number }> = {};
+    const cellAccs: Record<string, MatrixMetricsAcc> = {};
+    const rowAcc = createMatrixAcc();
     for (const modelCol of models) {
-      rowCells[modelCol.modelId] = {
-        calls: 0,
-        failedCalls: 0,
-        successRate: 0,
-        totalTokens: 0,
-        costUsd: null,
-        costUsdRaw: 0,
-        pricedCalls: 0,
-        avgLatencyMs: null,
-        shareOfKey: 0,
-        costSharePct: 0,
-        callsSharePct: 0,
-        displaySharePct: 0,
-        heatIntensity: 0,
-      };
-      latAcc[modelCol.modelId] = { sum: 0, samples: 0 };
+      cellAccs[modelCol.modelId] = createMatrixAcc();
     }
 
     for (const mItem of sortedModelsAll) {
       const pEntry = pairAcc.get(`${keyRow.keyId}::${mItem.modelId}`);
       if (!pEntry) continue;
       const targetModelId = topModelSet.has(mItem.modelId) ? mItem.modelId : '__other__';
-      const cell = rowCells[targetModelId];
-      if (!cell) continue;
-      cell.calls += pEntry.calls;
-      cell.failedCalls += pEntry.failedCalls;
-      cell.totalTokens += pEntry.totalTokens;
-      cell.costUsdRaw += pEntry.costUsdRaw;
-      cell.pricedCalls += pEntry.pricedCalls;
-      latAcc[targetModelId].sum += pEntry.latencySumMs;
-      latAcc[targetModelId].samples += pEntry.latencySamples;
-    }
-    for (const modelCol of models) {
-      const cell = rowCells[modelCol.modelId];
-      const lat = latAcc[modelCol.modelId];
-      cell.successRate = cell.calls > 0 ? (cell.calls - cell.failedCalls) / cell.calls : 0;
-      cell.costUsd = !pricingUnavailable && cell.pricedCalls > 0 ? cell.costUsdRaw : null;
-      cell.avgLatencyMs = lat && lat.samples > 0 ? lat.sum / lat.samples : null;
+      const targetCellAcc = cellAccs[targetModelId];
+      if (!targetCellAcc) continue;
+      addToMatrixAcc(targetCellAcc, pEntry);
+      addToMatrixAcc(rowAcc, pEntry);
+      addToMatrixAcc(colAccMap[targetModelId], pEntry);
+      addToMatrixAcc(grandAcc, pEntry);
     }
 
+    const rowCells: Record<string, KeyModelCompositionCell> = {};
+    for (const modelCol of models) {
+      rowCells[modelCol.modelId] = finalizeMatrixCell(cellAccs[modelCol.modelId]);
+    }
     cells[keyRow.keyId] = rowCells;
+    rowTotals[keyRow.keyId] = finalizeMatrixCell(rowAcc);
   }
 
+  const colTotals: Record<string, KeyModelCompositionCell> = {};
+  for (const modelCol of models) {
+    colTotals[modelCol.modelId] = finalizeMatrixCell(colAccMap[modelCol.modelId]);
+  }
+  const grandTotal = finalizeMatrixCell(grandAcc);
   let maxCost = 0;
   let maxCalls = 0;
   for (const keyRow of keys) {
@@ -1977,7 +2103,7 @@ export function computeKeyModelComposition(
     }),
   }));
 
-  return { matrixBasis, keys, models, cells, series };
+  return { matrixBasis, keys, models, cells, rowTotals, colTotals, grandTotal, series };
 }
 
 export function computeSankeyFlow(

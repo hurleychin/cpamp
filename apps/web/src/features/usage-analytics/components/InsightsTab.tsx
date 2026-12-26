@@ -236,6 +236,8 @@ export function InsightsTab({ usage, onInspectEntity }: InsightsTabProps) {
         trend={usage.trendSeries}
         groupBy={usage.groupBy}
         onGroupByChange={usage.setGroupBy}
+        pinnedSeriesIds={usage.pinnedTrendSeriesIds}
+        onPinnedSeriesIdsChange={usage.setPinnedTrendSeriesIds}
         compareEnabled={usage.compare}
         pricingUnavailable={usage.pricingUnavailable}
         tokenScope={usage.anatomyScope}

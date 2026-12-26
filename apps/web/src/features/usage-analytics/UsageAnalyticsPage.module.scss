@@ -1771,10 +1771,11 @@
 
 .heatmapHighlightGroup {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 8px;
+  width: 100%;
   min-width: 0;
-
   h3 {
     margin: 0;
     color: var(--text-secondary);
@@ -1789,6 +1790,7 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 10px;
   align-items: center;
+  width: 100%;
   min-width: 0;
   min-height: 62px;
   padding: 10px 10px 10px 14px;
@@ -3903,12 +3905,12 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
-  padding: 8px 12px;
-  border: 1px solid var(--data-badge-info-border);
+  gap: 6px 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-secondary);
   border-radius: var(--app-radius-sm);
-  background: var(--data-badge-info-bg);
-  color: var(--data-badge-info-text);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 
@@ -3928,6 +3930,33 @@
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.heatmapSparseDismissBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--app-radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+
+  &:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--primary-text);
+  }
 }
 
 .heatmapStorageNotice {
@@ -4257,6 +4286,847 @@
   .telemetryMoversGrid {
     grid-template-columns: 1fr;
   }
+}
+
+.cubeTrendSummaryLead {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.cubeTrendSubControls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cubeTrendPickerWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.cubeTrendPickerBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-surface-strong);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+
+  &:hover {
+    color: var(--text-primary);
+    border-color: var(--border-primary);
+  }
+}
+
+.cubeTrendPickerBtnActive {
+  color: var(--primary-text);
+  border-color: color-mix(in srgb, var(--primary-color) 40%, transparent);
+  background: color-mix(in srgb, var(--primary-color) 10%, var(--app-surface-strong));
+}
+
+.cubeTrendPickerPopover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: 288px;
+  max-width: min(288px, 86vw);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--app-radius-md);
+  background: var(--app-surface-strong);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.cubeTrendPickerHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-secondary);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.cubeTrendPickerReset {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--primary-text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
+.cubeTrendPickerList {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+  gap: 2px;
+}
+
+.cubeTrendPickerItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+
+  &:hover:not(:disabled) {
+    background: var(--surface-subtle);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+.cubeTrendPickerItemChecked {
+  background: color-mix(in srgb, var(--primary-color) 10%, transparent);
+}
+
+.cubeTrendPickerCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--app-radius-xs);
+  color: var(--primary-text);
+}
+
+.cubeTrendPickerItemChecked .cubeTrendPickerCheck {
+  border-color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 16%, transparent);
+}
+
+.cubeTrendPickerLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cubeTrendPickerValue {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+
+.matrixToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.matrixColHead {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.matrixTotalHeader {
+  text-align: center;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.matrixTotalRow td,
+.matrixTotalRow th {
+  border-top: 1px solid var(--border-primary);
+  background: var(--surface-subtle);
+}
+
+.matrixTotalCell,
+.matrixGrandTotalCell {
+  padding: 6px 8px;
+  text-align: center;
+  background: color-mix(in srgb, var(--surface-subtle) 65%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+.matrixGrandTotalCell {
+  background: color-mix(in srgb, var(--primary-color) 8%, var(--surface-subtle));
+}
+
+.matrixTotalContent {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+
+  strong {
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  span {
+    color: var(--text-tertiary);
+    font-size: 11px;
+  }
+}
+
+.rhythmSplitGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(308px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.rhythmMasterCard {
+  min-width: 0;
+}
+
+.rhythmInspectorCol {
+  position: sticky;
+  top: 16px;
+  min-width: 0;
+}
+
+.rhythmInspectorPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+
+  &:focus {
+    outline: none;
+  }
+}
+
+.rhythmInspectorHighlightStack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.rhythmMetricBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border-radius: var(--app-radius-sm);
+  background: var(--surface-subtle);
+}
+
+.rhythmMetricPrimaryGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rhythmMoreMetricWrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.rhythmMoreMetricTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-sm);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background-color 0.15s ease;
+
+  &:hover {
+    border-color: var(--border-primary);
+    color: var(--text-primary);
+  }
+}
+
+.rhythmMoreMetricTriggerActive {
+  border-color: color-mix(in srgb, var(--primary-color) 42%, var(--border-secondary));
+  background: color-mix(in srgb, var(--primary-color) 10%, var(--bg-primary));
+  color: var(--primary-color);
+  font-weight: 600;
+}
+
+.rhythmMoreMetricMenu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 152px;
+  padding: 4px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-md);
+  background: var(--app-surface-strong);
+  box-shadow: var(--shadow-lg);
+}
+
+.rhythmMoreMetricOption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--app-radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--surface-subtle);
+  }
+}
+
+.rhythmMoreMetricOptionActive {
+  background: color-mix(in srgb, var(--primary-color) 10%, transparent);
+  color: var(--primary-color);
+  font-weight: 600;
+}
+
+.rhythmStateLegend,
+.rhythmHealthLegend,
+.rhythmHealthLegendInline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.rhythmHealthLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.rhythmDotHealthy,
+.rhythmDotDegraded,
+.rhythmDotFailed,
+.rhythmDotIdle,
+.rhythmDotUnknown {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--app-radius-pill);
+  flex-shrink: 0;
+}
+
+.rhythmDotHealthy {
+  background: var(--success-color);
+}
+
+.rhythmDotDegraded {
+  background: var(--warning-color);
+}
+
+.rhythmDotFailed {
+  background: var(--danger-color);
+}
+
+.rhythmDotIdle {
+  background: var(--border-primary);
+}
+
+.rhythmDotUnknown {
+  background: transparent;
+  border: 1px dashed var(--text-tertiary);
+}
+
+.rhythmGranularityNote {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.rhythmEmbeddedSection {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-secondary);
+}
+
+.rhythmSiblingDateBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rhythmSiblingDateChip {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-pill);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background-color 0.15s ease;
+
+  &:hover {
+    border-color: var(--border-primary);
+    color: var(--text-primary);
+  }
+}
+
+.rhythmSiblingDateChipActive {
+  border-color: color-mix(in srgb, var(--primary-color) 42%, var(--border-secondary));
+  background: color-mix(in srgb, var(--primary-color) 10%, var(--bg-primary));
+  color: var(--primary-color);
+  font-weight: 600;
+}
+
+.rhythmSubHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 6px;
+}
+
+.rhythmSubTitleGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-width: 0;
+}
+
+.rhythmSubTitle {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.rhythmInspectorTopBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rhythmInspectorBackBtn {
+  padding: 2px 4px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: var(--app-radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.15s ease;
+
+  &:hover {
+    color: var(--text-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--primary-text);
+    outline-offset: 2px;
+  }
+}
+
+.rhythmInspectorHeading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rhythmSelectedBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--app-radius-pill);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-secondary);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.rhythmDetailMetrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rhythmDetailMetricItem {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-sm);
+  background: var(--surface-subtle);
+
+  span {
+    color: var(--text-secondary);
+    font-size: 11px;
+  }
+
+  strong {
+    color: var(--text-primary);
+    font-size: 14px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.rhythmDetailContributorsStack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.rhythmDetailCol {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rhythmDetailColTitle {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rhythmContributorList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rhythmContributorRow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rhythmContributorTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.rhythmContributorName {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rhythmContributorStats {
+  display: grid;
+  grid-template-columns: 52px 34px;
+  align-items: center;
+  justify-items: end;
+  gap: 6px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+
+  strong {
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+}
+
+.rhythmContributorStatsWithCost {
+  grid-template-columns: 52px 34px 50px;
+}
+
+.rhythmContributorBarTrack {
+  height: 5px;
+  margin-top: 2px;
+  border-radius: var(--app-radius-pill);
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.rhythmContributorBarFill {
+  height: 100%;
+  border-radius: var(--app-radius-pill);
+  background: var(--primary-color);
+  opacity: 0.8;
+}
+
+.rhythmInspectorFooterCta {
+  display: flex;
+  width: 100%;
+  padding-top: 6px;
+}
+
+.rhythmInspectorDrillBtn {
+  width: 100%;
+  justify-content: center;
+}
+
+.rhythmCalmHealthyNote {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-sm);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.rhythmFocusSortBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-pill);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rhythmFocusList {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -6px;
+}
+
+.rhythmFocusRow {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 8px;
+  border: 0;
+  border-top: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+
+  &:first-child {
+    border-top: 0;
+  }
+
+  &:hover {
+    background: var(--surface-subtle);
+
+    .rhythmFocusChevron {
+      color: var(--text-primary);
+      transform: translateX(2px);
+    }
+  }
+}
+
+.rhythmFocusRowSelected {
+  background: color-mix(in srgb, var(--primary-color) 8%, transparent);
+}
+
+.rhythmFocusRank {
+  padding-top: 2px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.rhythmFocusRankTop {
+  color: var(--primary-color);
+}
+
+.rhythmFocusMain {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.rhythmFocusTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rhythmFocusWindow {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+
+  strong {
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+}
+
+.rhythmFocusWeekday {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.rhythmFocusMetricGroup {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+
+  b {
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+}
+
+.rhythmFocusValWarn {
+  color: var(--warning-color);
+}
+
+.rhythmFocusValDanger {
+  color: var(--danger-color);
+}
+
+.rhythmFocusShare {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.rhythmFocusChevron {
+  align-self: center;
+  color: var(--text-tertiary);
+  transition:
+    transform 0.15s ease,
+    color 0.15s ease;
+}
+
+.rhythmFocusMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rhythmFocusVolumeStats {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rhythmFocusCrossStats {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+
+@media (max-width: 1120px) {
+  .rhythmSplitGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rhythmInspectorCol {
+    position: static;
+  }
+}
+.heatmapContributorNameRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 @media (max-width: 760px) {

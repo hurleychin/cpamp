@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ComposeOption } from 'echarts/core';
 import type { BarSeriesOption, LineSeriesOption } from 'echarts/charts';
@@ -10,6 +10,7 @@ import type {
 } from 'echarts/components';
 import { EChartsView } from '@/components/charts/EChartsView';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { IconCheck, IconSlidersHorizontal } from '@/components/ui/icons';
 import { SegmentedTabs, type SegmentedTabItem } from '@/components/ui/SegmentedTabs';
 import { useThemeStore } from '@/stores';
 import { getDataPalette, hexToRgba } from '@/utils/dataPalette';
@@ -19,6 +20,7 @@ import {
   formatUsd,
   UNAVAILABLE_COST_DISPLAY,
 } from '@/utils/usage';
+import { AnalyticsEntityIcon } from '../components/AnalyticsEntityIcon';
 import { formatUsageUsd, type CubeTrendResult } from '../model/cubePivot';
 import type { UsageCubeGroupBy, UsageCubeMetricKey, UsageTokenAnatomyScope } from '../model/types';
 import { CUBE_GROUP_BY_OPTIONS } from '../model/urlState';
@@ -40,10 +42,15 @@ type CubeTrendOption = ComposeOption<
   | MarkLineComponentOption
 >;
 
+export type CubeTrendRenderMode = 'stacked' | 'line' | 'percent';
+
 export interface CubeTrendChartProps {
   trend: CubeTrendResult;
   groupBy: UsageCubeGroupBy;
   onGroupByChange?: (groupBy: UsageCubeGroupBy) => void;
+  pinnedSeriesIds?: string[];
+  onPinnedSeriesIdsChange?: (ids: string[]) => void;
+  maxPinnedSeries?: number;
   compareEnabled?: boolean;
   pricingUnavailable?: boolean;
   tokenScope?: UsageTokenAnatomyScope;
@@ -52,7 +59,6 @@ export interface CubeTrendChartProps {
   showGroupBySelector?: boolean;
   testId?: string;
 }
-
 const isFiniteNumber = (value: number | null | undefined): value is number =>
   typeof value === 'number' && Number.isFinite(value);
 
@@ -77,6 +83,9 @@ export function CubeTrendChart({
   trend,
   groupBy,
   onGroupByChange,
+  pinnedSeriesIds = [],
+  onPinnedSeriesIdsChange,
+  maxPinnedSeries = 5,
   compareEnabled = false,
   pricingUnavailable = false,
   tokenScope = 'all',
@@ -89,15 +98,48 @@ export function CubeTrendChart({
   const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
   const chartTheme = useUsageChartTheme();
   const palette = useMemo(() => getDataPalette(resolvedTheme), [resolvedTheme]);
-  // Deduplicated multi-series palette (zero duplicate colors across top 6 groups)
+  const [renderMode, setRenderMode] = useState<CubeTrendRenderMode>('stacked');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [prevGroupBy, setPrevGroupBy] = useState(groupBy);
+  if (prevGroupBy !== groupBy) {
+    setPrevGroupBy(groupBy);
+    if (pickerOpen) setPickerOpen(false);
+  }
+  const pickerRef = useRef<HTMLDivElement | null>(null);
+  const pickerTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!pickerOpen || typeof document === 'undefined') return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(event.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPickerOpen(false);
+        pickerTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [pickerOpen]);
+  // High-contrast categorical palette ordered with alternating cool/warm hues so adjacent
+  // stacked bar segments and legend entries remain clearly distinguishable in both themes.
   const seriesPalette = useMemo(
     () => [
       palette.blue,
-      palette.teal,
       palette.amber,
       palette.violet,
-      palette.green,
+      palette.emerald,
+      palette.pink,
       palette.cyan,
+      palette.red,
+      palette.teal,
     ],
     [palette]
   );
@@ -217,7 +259,36 @@ export function CubeTrendChart({
     };
   }, [hasData, hasRawComparison, isTotalView, pricingUnavailable, t, trend]);
 
-  const isStackedGrouped = !isTotalView && trend.metric !== 'latency';
+  const isAdditiveGrouped = !isTotalView && trend.metric !== 'latency';
+  const effectiveRenderMode: CubeTrendRenderMode = isAdditiveGrouped ? renderMode : 'line';
+  const isBarMode = effectiveRenderMode === 'stacked' || effectiveRenderMode === 'percent';
+  const isPercentMode = effectiveRenderMode === 'percent';
+
+  const availableGroups = useMemo(() => trend.availableGroups ?? [], [trend.availableGroups]);
+  const activePinnedSet = useMemo(() => {
+    const validIds = new Set(availableGroups.map((g) => g.id));
+    return new Set(pinnedSeriesIds.filter((id) => validIds.has(id)));
+  }, [availableGroups, pinnedSeriesIds]);
+
+  const renderModeItems = useMemo<ReadonlyArray<SegmentedTabItem<CubeTrendRenderMode>>>(
+    () => [
+      { id: 'stacked', label: t('usage_analytics.cube_trend_mode_stacked') },
+      { id: 'line', label: t('usage_analytics.cube_trend_mode_line') },
+      { id: 'percent', label: t('usage_analytics.cube_trend_mode_percent') },
+    ],
+    [t]
+  );
+
+  const handleTogglePinSeries = (id: string) => {
+    if (!onPinnedSeriesIdsChange) return;
+    const current = Array.from(activePinnedSet);
+    if (activePinnedSet.has(id)) {
+      onPinnedSeriesIdsChange(current.filter((item) => item !== id));
+      return;
+    }
+    if (current.length >= maxPinnedSeries) return;
+    onPinnedSeriesIdsChange([...current, id]);
+  };
 
   const option = useMemo<CubeTrendOption>(() => {
     const showArea = isTotalView && !trend.series[0]?.isOther;
@@ -232,8 +303,17 @@ export function CubeTrendChart({
     const baselineName = t('usage_analytics.previous_window_baseline');
     const primaryColor = palette.blue;
 
+    const bucketTotals = isAdditiveGrouped
+      ? trend.buckets.map((_, bucketIdx) =>
+          trend.series.reduce((sum, item) => {
+            const val = item.values[bucketIdx];
+            return isFiniteNumber(val) && val > 0 ? sum + val : sum;
+          }, 0)
+        )
+      : [];
+
     // Determine the topmost non-zero stacked bar per bucket so only the cap receives rounded top corners.
-    const topStackIndexByBucket = isStackedGrouped
+    const topStackIndexByBucket = isBarMode
       ? trend.buckets.map((_, bucketIdx) => {
           for (let sIdx = trend.series.length - 1; sIdx >= 0; sIdx -= 1) {
             const v = trend.series[sIdx]?.values[bucketIdx];
@@ -243,11 +323,41 @@ export function CubeTrendChart({
         })
       : [];
 
-    const chartSeries: Array<BarSeriesOption | LineSeriesOption> = isStackedGrouped
+    // Collision-free deterministic color assignment: prefer each series's stable rank in
+    // availableGroups so pinning/unpinning preserves hue identity, and probe unused slots
+    // so visible series never share the same color (up to seriesPalette.length = 8).
+    const rankById = new Map<string, number>();
+    availableGroups.forEach((group, rank) => {
+      rankById.set(group.id, rank);
+    });
+    const usedPaletteIndices = new Set<number>();
+    const colorBySeriesId = new Map<string, string>();
+    const paletteLen = seriesPalette.length;
+    let nonOtherIdx = 0;
+    for (const item of trend.series) {
+      if (item.isOther) continue;
+      const preferred = (rankById.get(item.id) ?? nonOtherIdx) % paletteLen;
+      let chosen = preferred;
+      for (let step = 0; step < paletteLen; step += 1) {
+        const candidate = (preferred + step) % paletteLen;
+        if (!usedPaletteIndices.has(candidate)) {
+          chosen = candidate;
+          break;
+        }
+      }
+      usedPaletteIndices.add(chosen);
+      colorBySeriesId.set(item.id, seriesPalette[chosen]);
+      nonOtherIdx += 1;
+    }
+
+    const resolveSeriesColor = (seriesId: string): string =>
+      colorBySeriesId.get(seriesId) ?? primaryColor;
+
+    const chartSeries: Array<BarSeriesOption | LineSeriesOption> = isBarMode
       ? trend.series.map((seriesItem, idx): BarSeriesOption => {
           const color = seriesItem.isOther
             ? palette.slate
-            : seriesPalette[idx % seriesPalette.length];
+            : resolveSeriesColor(seriesItem.id);
           return {
             name: seriesItem.label,
             type: 'bar',
@@ -260,23 +370,29 @@ export function CubeTrendChart({
               borderWidth: 1,
             },
             data: seriesItem.values.map((val, bucketIdx) => {
-              const safeVal = isFiniteNumber(val) && val > 0 ? val : 0;
-              const isCap = topStackIndexByBucket[bucketIdx] === idx && safeVal > 0;
+              const safeRaw = isFiniteNumber(val) && val > 0 ? val : 0;
+              const bucketSum = bucketTotals[bucketIdx] ?? 0;
+              const plotVal = isPercentMode
+                ? bucketSum > 0
+                  ? Number(((safeRaw / bucketSum) * 100).toFixed(2))
+                  : 0
+                : safeRaw;
+              const isCap = topStackIndexByBucket[bucketIdx] === idx && safeRaw > 0;
               return isCap
                 ? {
-                    value: safeVal,
+                    value: plotVal,
                     itemStyle: { borderRadius: [4, 4, 0, 0] },
                   }
-                : safeVal;
+                : plotVal;
             }),
           };
         })
-      : trend.series.map((seriesItem, idx): LineSeriesOption => {
+      : trend.series.map((seriesItem): LineSeriesOption => {
           const color = seriesItem.isOther
             ? palette.slate
             : isTotalView
               ? primaryColor
-              : seriesPalette[idx % seriesPalette.length];
+              : resolveSeriesColor(seriesItem.id);
           const seriesLabel =
             isTotalView && hasComparisonOverlay
               ? t('usage_analytics.cube_trend_current_series')
@@ -416,8 +532,8 @@ export function CubeTrendChart({
         left: 0,
         type: 'scroll',
         icon: 'roundRect',
-        itemWidth: isStackedGrouped ? 10 : 12,
-        itemHeight: isStackedGrouped ? 8 : 3,
+        itemWidth: isBarMode ? 10 : 12,
+        itemHeight: isBarMode ? 8 : 3,
         itemGap: 14,
         textStyle: {
           color: chartTheme.surface.axisLabel,
@@ -427,7 +543,7 @@ export function CubeTrendChart({
       tooltip: {
         ...getTooltipOption(chartTheme),
         trigger: 'axis',
-        axisPointer: isStackedGrouped
+        axisPointer: isBarMode
           ? { type: 'shadow' }
           : {
               type: 'line',
@@ -445,22 +561,27 @@ export function CubeTrendChart({
               value?: number | { value?: number } | null;
               color?: string;
             };
-            const rawVal =
+            const rawPlotVal =
               item.value && typeof item.value === 'object' ? item.value.value : item.value;
-            const val = isFiniteNumber(rawVal) ? rawVal : null;
             const sIdx = typeof item.seriesIndex === 'number' ? item.seriesIndex : -1;
+            const isBaseline = item.seriesName === baselineName;
+            const rawSeriesVal =
+              !isBaseline && sIdx >= 0 && dataIndex >= 0
+                ? trend.series[sIdx]?.values[dataIndex]
+                : rawPlotVal;
+            const val = isFiniteNumber(rawSeriesVal) ? rawSeriesVal : null;
             const sampleCount =
               trend.metric === 'latency' &&
               sIdx >= 0 &&
               dataIndex >= 0 &&
-              item.seriesName !== baselineName
+              !isBaseline
                 ? (trend.series[sIdx]?.latencySamplesByBucket?.[dataIndex] ?? null)
                 : null;
             return {
               name: item.seriesName ?? '',
               value: val,
               color: typeof item.color === 'string' ? item.color : chartTheme.surface.axisLabel,
-              isBaseline: item.seriesName === baselineName,
+              isBaseline,
               sampleCount,
             };
           });
@@ -470,16 +591,11 @@ export function CubeTrendChart({
               return (b.value ?? -Infinity) - (a.value ?? -Infinity);
             });
           }
-          const bucketTotal = isStackedGrouped
-            ? entries.reduce(
-                (acc, entry) =>
-                  !entry.isBaseline && entry.value !== null && entry.value > 0
-                    ? acc + entry.value
-                    : acc,
-                0
-              )
-            : 0;
-          const visibleEntries = isStackedGrouped
+          const bucketTotal =
+            isAdditiveGrouped && dataIndex >= 0
+              ? (bucketTotals[dataIndex] ?? 0)
+              : 0;
+          const visibleEntries = isBarMode
             ? entries.filter((entry) => entry.isBaseline || (entry.value !== null && entry.value > 0))
             : entries;
           const effectiveEntries = visibleEntries.length > 0 ? visibleEntries : entries;
@@ -493,9 +609,9 @@ export function CubeTrendChart({
                 pricingUnavailable
               );
               let rightText = baseVal;
-              if (isStackedGrouped && !entry.isBaseline && bucketTotal > 0 && entry.value !== null) {
+              if (isAdditiveGrouped && !entry.isBaseline && bucketTotal > 0 && entry.value !== null) {
                 const sharePct = ((entry.value / bucketTotal) * 100).toFixed(1);
-                rightText = `${baseVal} (${sharePct}%)`;
+                rightText = isPercentMode ? `${sharePct}% · ${baseVal}` : `${baseVal} (${sharePct}%)`;
               } else if (
                 trend.metric === 'latency' &&
                 entry.sampleCount !== null &&
@@ -516,7 +632,7 @@ export function CubeTrendChart({
             .join('');
 
           const totalRow =
-            isStackedGrouped && bucketTotal > 0
+            isAdditiveGrouped && bucketTotal > 0
               ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid ${escapeHtml(chartTheme.surface.tooltipBorder)}">${tooltipRowHtml(
                   chartTheme,
                   escapeHtml(t('usage_analytics.cube_trend_bucket_total')),
@@ -529,7 +645,7 @@ export function CubeTrendChart({
       },
       xAxis: {
         type: 'category',
-        boundaryGap: isStackedGrouped,
+        boundaryGap: isBarMode,
         data: trend.bucketLabels,
         axisLine: { lineStyle: { color: chartTheme.surface.axisLine } },
         axisTick: { show: false },
@@ -537,11 +653,13 @@ export function CubeTrendChart({
       },
       yAxis: {
         type: 'value',
+        ...(isPercentMode ? { min: 0, max: 100 } : {}),
         splitLine: { lineStyle: { color: chartTheme.surface.splitLine, type: 'dashed' } },
         axisLabel: {
           color: chartTheme.surface.axisLabel,
           fontSize: 11,
           formatter: (val: number) => {
+            if (isPercentMode) return `${Math.round(val)}%`;
             if (trend.metric === 'cost') {
               return pricingUnavailable ? UNAVAILABLE_COST_DISPLAY : formatUsd(val);
             }
@@ -553,9 +671,12 @@ export function CubeTrendChart({
       series: chartSeries,
     };
   }, [
+    availableGroups,
     chartTheme,
     hasComparisonOverlay,
-    isStackedGrouped,
+    isAdditiveGrouped,
+    isBarMode,
+    isPercentMode,
     isTotalView,
     palette.blue,
     palette.slate,
@@ -565,7 +686,6 @@ export function CubeTrendChart({
     t,
     trend,
   ]);
-
   const resolvedTitle =
     title ??
     (trend.metric === 'tokens' && tokenScope === 'net'
@@ -598,15 +718,132 @@ export function CubeTrendChart({
         ) : null}
       </div>
 
-      {summaryStats ? (
+      {summaryStats || isAdditiveGrouped || (!isTotalView && availableGroups.length > 1) ? (
         <div className={styles.cubeTrendSummaryBar} data-testid="cube-trend-summary">
-          <span className={styles.cubeTrendSummaryText}>{summaryStats.text}</span>
-          {summaryStats.compareHint ? (
-            <span className={styles.cubeTrendSummaryHint}>{summaryStats.compareHint}</span>
+          <div className={styles.cubeTrendSummaryLead}>
+            {summaryStats ? (
+              <span className={styles.cubeTrendSummaryText}>{summaryStats.text}</span>
+            ) : null}
+            {summaryStats?.compareHint ? (
+              <span className={styles.cubeTrendSummaryHint}>{summaryStats.compareHint}</span>
+            ) : null}
+          </div>
+          {!isTotalView ? (
+            <div className={styles.cubeTrendSubControls}>
+              {isAdditiveGrouped ? (
+                <SegmentedTabs<CubeTrendRenderMode>
+                  ariaLabel={t('usage_analytics.cube_trend_mode_aria')}
+                  items={renderModeItems}
+                  activeTab={effectiveRenderMode}
+                  onChange={setRenderMode}
+                  variant="joined"
+                  roleMode="group"
+                  size="sm"
+                  responsiveFullWidth={false}
+                />
+              ) : null}
+              {availableGroups.length > 1 && onPinnedSeriesIdsChange ? (
+                <div className={styles.cubeTrendPickerWrap} ref={pickerRef}>
+                  <button
+                    ref={pickerTriggerRef}
+                    type="button"
+                    className={[
+                      styles.cubeTrendPickerBtn,
+                      activePinnedSet.size > 0 ? styles.cubeTrendPickerBtnActive : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    aria-expanded={pickerOpen}
+                    data-testid="cube-trend-series-picker-btn"
+                    onClick={() => setPickerOpen((prev) => !prev)}
+                  >
+                    <IconSlidersHorizontal size={12} aria-hidden="true" />
+                    <span>
+                      {activePinnedSet.size > 0
+                        ? t('usage_analytics.cube_trend_pinned_count', {
+                            count: activePinnedSet.size,
+                            max: maxPinnedSeries,
+                          })
+                        : t('usage_analytics.cube_trend_pick_series')}
+                    </span>
+                  </button>
+                  {pickerOpen ? (
+                    <div
+                      className={styles.cubeTrendPickerPopover}
+                      role="dialog"
+                      aria-label={t('usage_analytics.cube_trend_pick_series')}
+                      data-testid="cube-trend-series-picker-popover"
+                    >
+                      <div className={styles.cubeTrendPickerHeader}>
+                        <span>
+                          {t('usage_analytics.cube_trend_pick_hint', { max: maxPinnedSeries })}
+                        </span>
+                        {activePinnedSet.size > 0 ? (
+                          <button
+                            type="button"
+                            className={styles.cubeTrendPickerReset}
+                            onClick={() => onPinnedSeriesIdsChange([])}
+                          >
+                            {t('usage_analytics.cube_trend_reset_top5')}
+                          </button>
+                        ) : null}
+                      </div>
+                      <div className={styles.cubeTrendPickerList}>
+                        {availableGroups.map((item) => {
+                          const checked = activePinnedSet.has(item.id);
+                          const disabled = !checked && activePinnedSet.size >= maxPinnedSeries;
+                          const iconKind =
+                            groupBy === 'model'
+                              ? 'model'
+                              : groupBy === 'provider'
+                                ? 'provider'
+                                : groupBy === 'credential'
+                                  ? 'credential'
+                                  : 'auto';
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className={[
+                                styles.cubeTrendPickerItem,
+                                checked ? styles.cubeTrendPickerItemChecked : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' ')}
+                              disabled={disabled}
+                              aria-pressed={checked}
+                              onClick={() => handleTogglePinSeries(item.id)}
+                            >
+                              <span className={styles.cubeTrendPickerCheck}>
+                                {checked ? <IconCheck size={11} aria-hidden="true" /> : null}
+                              </span>
+                              {groupBy !== 'apiKey' ? (
+                                <AnalyticsEntityIcon
+                                  candidates={[item.label, item.filterValue]}
+                                  kind={iconKind}
+                                  size={14}
+                                />
+                              ) : null}
+                              <span className={styles.cubeTrendPickerLabel}>{item.label}</span>
+                              <span className={styles.cubeTrendPickerValue}>
+                                {formatSeriesMetricValue(
+                                  trend.metric,
+                                  item.totalValue,
+                                  pricingUnavailable
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
           ) : null}
         </div>
       ) : null}
-
       {hasData ? (
         <div className={styles.chartWrap}>
           <EChartsView
