@@ -16,6 +16,8 @@ import type {
   AnalyticsCubeResponse,
   AnalyticsTelemetryDimension,
   AnalyticsTelemetryResponse,
+  AnalyticsTelemetrySeriesBy,
+  AnalyticsTelemetrySeriesKey,
   AnalyticsTpsMode,
   MonitoringAnalyticsCoverage,
   MonitoringAnalyticsFilterOptions,
@@ -167,6 +169,15 @@ export interface UseUsageAnalyticsReturn {
   setPerfDimension: (dimension: AnalyticsTelemetryDimension) => void;
   perfView: UsagePerformanceView;
   setPerfView: (view: UsagePerformanceView) => void;
+  perfCompareSeries?: {
+    by: AnalyticsTelemetrySeriesBy;
+    keys: AnalyticsTelemetrySeriesKey[];
+  } | null;
+  togglePerfCompareSeries?: (
+    by: AnalyticsTelemetrySeriesBy,
+    entry: AnalyticsTelemetrySeriesKey
+  ) => void;
+  clearPerfCompareSeries?: () => void;
   bounds: UsageAnalyticsRangeBounds | null;
   resolvedGranularity: UsageAnalyticsResolvedGranularity;
   browserTimeZone: string;
@@ -177,6 +188,7 @@ export interface UseUsageAnalyticsReturn {
   heatmapDataStale: boolean;
   activeDataStale: boolean;
   analyticsSecurityScopeKey: string;
+  cubeLoading: boolean;
   clientsLoading: boolean;
   telemetryLoading: boolean;
   telemetryTransitioning?: boolean;
@@ -698,7 +710,7 @@ export function useUsageAnalytics(
     filters: cubeServerFilters,
     dataScopeKey: cubeScopeKey,
     enabled: canFetchAnalytics,
-    paused: routePaused || (activeTabState !== 'insights' && activeTabState !== 'rhythm'),
+    paused: routePaused || activeTabState === 'stability',
     keepPreviousData: true,
     securityScopeKey: analyticsSecurityScopeKey,
     allowWhenDisabled: true,
@@ -726,6 +738,90 @@ export function useUsageAnalytics(
     allowWhenDisabled: true,
   });
 
+  const [perfCompareSeriesState, setPerfCompareSeriesState] = useState<{
+    by: AnalyticsTelemetrySeriesBy;
+    keys: AnalyticsTelemetrySeriesKey[];
+  } | null>(null);
+
+  const togglePerfCompareSeries = useCallback(
+    (by: AnalyticsTelemetrySeriesBy, entry: AnalyticsTelemetrySeriesKey) => {
+      const normalizedKey = entry.key.trim();
+      const normalizedSecondary = entry.secondary_key?.trim() || undefined;
+      if (!normalizedKey) return;
+      if (by === 'model_provider' && !normalizedSecondary) return;
+      setPerfCompareSeriesState((prev) => {
+        const currentKeys = prev && prev.by === by ? prev.keys : [];
+        const matchIdx = currentKeys.findIndex(
+          (item) =>
+            item.key === normalizedKey &&
+            (item.secondary_key ?? undefined) === normalizedSecondary
+        );
+        if (matchIdx >= 0) {
+          const nextKeys = currentKeys.filter((_, idx) => idx !== matchIdx);
+          return nextKeys.length > 0 ? { by, keys: nextKeys } : null;
+        }
+        if (currentKeys.length >= 5) {
+          return prev;
+        }
+        const nextEntry: AnalyticsTelemetrySeriesKey = normalizedSecondary
+          ? { key: normalizedKey, secondary_key: normalizedSecondary }
+          : { key: normalizedKey };
+        return { by, keys: [...currentKeys, nextEntry] };
+      });
+    },
+    []
+  );
+
+  const clearPerfCompareSeries = useCallback(() => {
+    setPerfCompareSeriesState(null);
+  }, []);
+
+  const perfCompareFilterScopeKey = useMemo(
+    () =>
+      JSON.stringify({
+        model: filters.model,
+        provider: filters.provider,
+        credential: filters.credential,
+        apiKeyHash: filters.apiKeyHash,
+        apiKeyHashes: filters.apiKeyHashes ?? [],
+        status: filters.status,
+        searchQuery: filters.searchQuery,
+        clientCategory: filters.clientCategory,
+        authFile: filters.authFile,
+        minLatencyMs: filters.minLatencyMs,
+        cacheStatus: filters.cacheStatus,
+      }),
+    [
+      filters.apiKeyHash,
+      filters.apiKeyHashes,
+      filters.authFile,
+      filters.cacheStatus,
+      filters.clientCategory,
+      filters.credential,
+      filters.minLatencyMs,
+      filters.model,
+      filters.provider,
+      filters.searchQuery,
+      filters.status,
+    ]
+  );
+  const prevPerfCompareFilterScopeRef = useRef(perfCompareFilterScopeKey);
+  useEffect(() => {
+    if (prevPerfCompareFilterScopeRef.current !== perfCompareFilterScopeKey) {
+      prevPerfCompareFilterScopeRef.current = perfCompareFilterScopeKey;
+      setPerfCompareSeriesState(null);
+    }
+  }, [perfCompareFilterScopeKey]);
+
+  const activePerfSeriesBy =
+    activeTabState === 'performance' && perfCompareSeriesState && perfCompareSeriesState.keys.length > 0
+      ? perfCompareSeriesState.by
+      : undefined;
+  const activePerfSeriesKeys =
+    activeTabState === 'performance' && perfCompareSeriesState && perfCompareSeriesState.keys.length > 0
+      ? perfCompareSeriesState.keys
+      : undefined;
+
   const telemetryScopeKey = useMemo(
     () =>
       JSON.stringify({
@@ -735,10 +831,14 @@ export function useUsageAnalytics(
         timezone: browserTimeZone,
         tpsMode: displayState.tpsMode,
         dimension: displayState.perfDimension,
+        seriesBy: activePerfSeriesBy ?? '',
+        seriesKeys: activePerfSeriesKeys ?? [],
         searchQuery: debouncedSearchQuery,
         filters: telemetryServerFilters,
       }),
     [
+      activePerfSeriesBy,
+      activePerfSeriesKeys,
       browserTimeZone,
       debouncedSearchQuery,
       displayState.perfDimension,
@@ -756,6 +856,8 @@ export function useUsageAnalytics(
     granularity: filters.granularity,
     tpsMode: displayState.tpsMode,
     dimension: displayState.perfDimension,
+    seriesBy: activePerfSeriesBy,
+    seriesKeys: activePerfSeriesKeys,
     searchQuery: debouncedSearchQuery,
     filters: telemetryServerFilters,
     dataScopeKey: telemetryScopeKey,
@@ -1345,11 +1447,26 @@ export function useUsageAnalytics(
             : { apiKeyHash: getSelectableApiKeyHash(patch.apiKeyHash) || 'all' }),
         };
       }
+      const scopingFilterChanged =
+        next.model !== current.model ||
+        next.provider !== current.provider ||
+        next.credential !== current.credential ||
+        next.apiKeyHash !== current.apiKeyHash ||
+        next.status !== current.status ||
+        next.searchQuery !== current.searchQuery ||
+        next.clientCategory !== current.clientCategory ||
+        next.authFile !== current.authFile ||
+        next.minLatencyMs !== current.minLatencyMs ||
+        next.cacheStatus !== current.cacheStatus ||
+        JSON.stringify(next.apiKeyHashes ?? []) !== JSON.stringify(current.apiKeyHashes ?? []);
       applyFiltersState(next);
       writeUsageAnalyticsUiState({ activeTab: activeTabState, filters: next });
       if (!isSentinelReselect) {
         setSelectedHeatmapDateKey(USAGE_HEATMAP_ALL_DATES_KEY);
         setSelectedHeatmapCell(null);
+      }
+      if (scopingFilterChanged) {
+        setPerfCompareSeriesState(null);
       }
     },
     [activeTabState, apiKeyIdParam, applyFiltersState]
@@ -1366,6 +1483,7 @@ export function useUsageAnalytics(
     });
     setSelectedHeatmapDateKey(USAGE_HEATMAP_ALL_DATES_KEY);
     setSelectedHeatmapCell(null);
+    setPerfCompareSeriesState(null);
   }, [activeTabState, apiKeyIdParam, applyFiltersState]);
 
   const clearFilter = useCallback(
@@ -1383,6 +1501,7 @@ export function useUsageAnalytics(
       writeUsageAnalyticsUiState({ activeTab: activeTabState, filters: next });
       setSelectedHeatmapDateKey(USAGE_HEATMAP_ALL_DATES_KEY);
       setSelectedHeatmapCell(null);
+      setPerfCompareSeriesState(null);
     },
     [activeTabState, apiKeyIdParam, applyFiltersState]
   );
@@ -1445,7 +1564,10 @@ export function useUsageAnalytics(
       void cubeQuery.refresh({ force: true });
       void clientsQuery.refresh({ force: true });
       void telemetryQuery.refresh({ force: true });
-    } else if (activeTabState === 'performance' || activeTabState === 'stability') {
+    } else if (activeTabState === 'performance') {
+      void telemetryQuery.refresh({ force: true });
+      void cubeQuery.refresh({ force: true });
+    } else if (activeTabState === 'stability') {
       void telemetryQuery.refresh({ force: true });
     } else if (activeTabState === 'rhythm') {
       void heatmapQuery.refresh({ force: true });
@@ -1615,16 +1737,20 @@ export function useUsageAnalytics(
     setPerfDimension,
     perfView: displayState.perfView,
     setPerfView,
+    perfCompareSeries: perfCompareSeriesState,
+    togglePerfCompareSeries,
+    clearPerfCompareSeries,
     bounds,
     resolvedGranularity,
     browserTimeZone,
-    loading: isTelemetryTab ? cubeQuery.loading || telemetryQuery.loading : activeQuery.loading,
+    loading: isTelemetryTab ? telemetryQuery.loading : activeQuery.loading,
     isTransitioning,
     cubeDataStale,
     telemetryDataStale,
     heatmapDataStale,
     activeDataStale,
     analyticsSecurityScopeKey,
+    cubeLoading: cubeQuery.loading,
     clientsLoading: clientsQuery.loading,
     telemetryLoading: telemetryQuery.loading,
     telemetryTransitioning: telemetryQuery.isTransitioning,
@@ -1639,10 +1765,10 @@ export function useUsageAnalytics(
     telemetryError: telemetryQuery.error,
     enabled: activeQuery.enabled,
     unavailableReason: isTelemetryTab
-      ? cubeQuery.unavailableReason || telemetryQuery.unavailableReason
+      ? telemetryQuery.unavailableReason
       : activeQuery.unavailableReason,
     lastRefreshedAt: isTelemetryTab
-      ? (telemetryQuery.lastRefreshedAt ?? cubeQuery.lastRefreshedAt)
+      ? telemetryQuery.lastRefreshedAt
       : activeQuery.lastRefreshedAt,
     refresh,
     apiKeyDisplayMap,

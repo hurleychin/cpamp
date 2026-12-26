@@ -200,6 +200,10 @@ func (h *Handler) handleAnalyticsTelemetry(w http.ResponseWriter, r *http.Reques
 		response.Error(w, http.StatusBadRequest, err)
 		return
 	}
+	if _, _, err := monitoringsvc.NormalizeTelemetrySeries(req.SeriesBy, req.SeriesKeys); err != nil {
+		response.Error(w, http.StatusBadRequest, err)
+		return
+	}
 	result, err := h.App.MonitoringService.AnalyticsTelemetry(r.Context(), req)
 	if err != nil {
 		writeAnalyticsQueryError(w, err)

@@ -513,9 +513,13 @@ const createUsageState = (
     setPerfDimension: vi.fn(),
     perfView: 'tps',
     setPerfView: vi.fn(),
+    perfCompareSeries: null,
+    togglePerfCompareSeries: vi.fn(),
+    clearPerfCompareSeries: vi.fn(),
     bounds,
     resolvedGranularity: 'hour',
     browserTimeZone: 'UTC',
+    cubeLoading: false,
     loading: false,
     isTransitioning: false,
     clientsLoading: false,
@@ -1856,5 +1860,126 @@ describe('UsageAnalyticsPage', () => {
     expect(tableText.indexOf('high-calls-low-sr-model')).toBeLessThan(
       tableText.indexOf('high-cost-model')
     );
+  });
+
+  it('renders CostAttributionWaterfall on InsightsTab only when compare is enabled and comparison.entities exist', () => {
+    const baseCube = {
+      generated_at_ms: BASE_MS,
+      source: 'cube' as const,
+      window: {
+        from_ms: BASE_MS,
+        to_ms: BASE_MS + HOUR_MS,
+        timezone: 'UTC',
+        requested_granularity: 'hour' as const,
+        granularity: 'hour' as const,
+        coarsened: false,
+      },
+      coverage: {
+        scope: 'time_range',
+        mode: 'raw',
+        raw_complete: true,
+        core_aggregate_used: false,
+        raw_deleted_event_count: 0,
+        min_deleted_timestamp_ms: 0,
+        max_deleted_timestamp_ms: 0,
+        fidelity_limitations: [],
+      },
+      pricing: {
+        pricing_unavailable: false,
+        priced_requests: 12,
+        total_requests: 12,
+        priced_ratio: 1,
+        historical_banding_partial: false,
+      },
+      dims: {
+        models: ['gpt-4o'],
+        providers: ['codex'],
+        api_keys: ['abcdef1234567890'],
+        credentials: ['auth-idx-1'],
+      },
+      columns: [],
+      rows: [],
+      comparison: {
+        compare_mode: 'previous_span' as const,
+        window: {
+          from_ms: BASE_MS - HOUR_MS,
+          to_ms: BASE_MS,
+          timezone: 'UTC',
+          requested_granularity: 'hour' as const,
+          granularity: 'hour' as const,
+          coarsened: false,
+        },
+        coverage: {
+          scope: 'time_range',
+          mode: 'raw',
+          raw_complete: true,
+          core_aggregate_used: false,
+          raw_deleted_event_count: 0,
+          min_deleted_timestamp_ms: 0,
+          max_deleted_timestamp_ms: 0,
+          fidelity_limitations: [],
+        },
+        pricing: {
+          pricing_unavailable: false,
+          priced_requests: 10,
+          total_requests: 10,
+          priced_ratio: 1,
+          historical_banding_partial: false,
+        },
+        baseline_mode: 'robust' as const,
+        active_buckets: 1,
+        metrics: {
+          cost_usd: { current: 1.25, previous: 1, baseline: 1, delta: 0.25, delta_pct: 25, kind: 'normal' as const },
+          total_tokens: { current: 1200, previous: 1000, baseline: 1000, delta: 200, delta_pct: 20, kind: 'normal' as const },
+          calls: { current: 12, previous: 10, baseline: 10, delta: 2, delta_pct: 20, kind: 'normal' as const },
+          avg_latency_ms: { current: 250, previous: 260, baseline: 260, delta: -10, delta_pct: -3.8, kind: 'normal' as const },
+        },
+        series: [],
+        entities: {
+          models: {
+            items: [{ key: 'gpt-4o', calls: 10, priced_calls: 10, total_tokens: 1000, cost_usd: 1.0 }],
+          },
+          providers: {
+            items: [{ key: 'codex', calls: 10, priced_calls: 10, total_tokens: 1000, cost_usd: 1.0 }],
+          },
+          api_keys: {
+            items: [{ key: 'abcdef1234567890', calls: 10, priced_calls: 10, total_tokens: 1000, cost_usd: 1.0 }],
+          },
+          credentials: {
+            items: [{ key: 'auth-idx-1', calls: 10, priced_calls: 10, total_tokens: 1000, cost_usd: 1.0 }],
+          },
+        },
+      },
+    };
+
+    mocks.usageState = createUsageState({ compare: false, cube: baseCube });
+    const renderer = renderPage();
+    expect(
+      renderer.root.findAllByProps({ 'data-testid': 'cost-attribution-waterfall-panel' })
+    ).toHaveLength(0);
+
+    mocks.usageState = createUsageState({ compare: true, cube: baseCube });
+    act(() => {
+      renderer.update(<UsageAnalyticsPage />);
+    });
+    expect(
+      renderer.root.findByProps({ 'data-testid': 'cost-attribution-waterfall-panel' })
+    ).toBeDefined();
+    expect(
+      renderer.root.findByProps({ 'data-testid': 'cost-attribution-summary' })
+    ).toBeDefined();
+
+    // Client-side dimension filtering suppresses waterfall so filtered current rows are never compared to unfiltered prior entities.
+    mocks.usageState = createUsageState({
+      compare: true,
+      cube: baseCube,
+      isCubeDimensionFiltered: true,
+    });
+    act(() => {
+      renderer.update(<UsageAnalyticsPage />);
+    });
+    expect(
+      renderer.root.findAllByProps({ 'data-testid': 'cost-attribution-waterfall-panel' })
+    ).toHaveLength(0);
   });
 });

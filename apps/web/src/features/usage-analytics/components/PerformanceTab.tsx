@@ -48,6 +48,27 @@ export function PerformanceTab({
       : telemetry?.window.granularity === 'hour'
         ? 'hour'
         : usage.resolvedGranularity;
+  const hasTelemetryOnlyFilters =
+    Boolean(usage.filters.searchQuery.trim()) ||
+    (Boolean(usage.filters.clientCategory) && usage.filters.clientCategory !== 'all') ||
+    (Boolean(usage.filters.authFile) && usage.filters.authFile !== 'all') ||
+    usage.filters.minLatencyMs !== 'all' ||
+    usage.filters.cacheStatus !== 'all';
+
+  const perfCostCubeAligned = Boolean(
+    !usage.cubeLoading &&
+      !usage.telemetryLoading &&
+      !usage.cubeDataStale &&
+      !usage.telemetryDataStale &&
+      usage.cube?.window &&
+      telemetry?.window &&
+      usage.cube.window.from_ms === telemetry.window.from_ms &&
+      usage.cube.window.to_ms === telemetry.window.to_ms &&
+      !telemetry.coverage?.is_truncated_by_retention &&
+      usage.cube.coverage?.raw_complete === true &&
+      !hasTelemetryOnlyFilters
+  );
+
   return (
     <div
       className={styles.tabContent}
@@ -94,34 +115,52 @@ export function PerformanceTab({
         onSelectView={usage.perfView === 'scatter' ? usage.setPerfView : undefined}
       />
 
-      <PerformanceChart
-        buckets={telemetry?.buckets ?? []}
-        scatter={telemetry?.scatter ?? []}
-        summary={summary}
-        granularity={telemetryGranularity}
-        view={usage.perfView}
-        onViewChange={usage.setPerfView}
-        tpsMode={usage.tpsMode}
-        onTpsModeChange={usage.setTpsMode}
-        loading={usage.telemetryLoading}
-      />
-      <ModelProviderMatrixPanel
-        matrixRows={telemetry?.model_provider_matrix ?? []}
-        dimensionRows={telemetry?.by_dimension ?? []}
-        dimension={displayedDimension}
-        selectedDimension={effectiveSelectedDimension}
-        onDimensionChange={usage.setPerfDimension}
-        viewMode={matrixViewMode}
-        onViewModeChange={onMatrixViewModeChange}
-        tpsMode={effectiveTpsMode}
-        isTransitioning={usage.isTransitioning}
-        bounds={displayedBounds}
-        activeFilters={usage.filters}
-        credentialDisplayContext={usage.credentialDisplayContext}
-        rankings={usage.cubeDataStale ? undefined : usage.rankings}
-        onInspectEntity={onInspectEntity}
-        drilldownsDisabled={drilldownsDisabled}
-      />
+          <PerformanceChart
+            buckets={telemetry?.buckets ?? []}
+            scatter={telemetry?.scatter ?? []}
+            summary={summary}
+            granularity={telemetryGranularity}
+            view={usage.perfView}
+            onViewChange={usage.setPerfView}
+            tpsMode={usage.tpsMode}
+            onTpsModeChange={usage.setTpsMode}
+            loading={usage.telemetryLoading}
+            groupedSeries={usage.telemetryDataStale ? undefined : telemetry?.series}
+            groupedSeriesBy={usage.perfCompareSeries?.by}
+            selectedCompareKeys={usage.perfCompareSeries?.keys ?? []}
+            responseSeriesBy={telemetry?.series_by}
+            seriesUnavailableReason={
+              usage.telemetryDataStale ? undefined : telemetry?.series_unavailable_reason
+            }
+            onClearCompareSeries={usage.clearPerfCompareSeries}
+            matrixRows={telemetry?.model_provider_matrix ?? []}
+            dimensionRows={telemetry?.by_dimension ?? []}
+            cube={perfCostCubeAligned ? usage.cube : null}
+            filteredCubeRows={perfCostCubeAligned ? usage.filteredCubeRows : []}
+            pricingUnavailable={usage.pricingUnavailable}
+            credentialDisplayContext={usage.credentialDisplayContext}
+          />
+          <ModelProviderMatrixPanel
+            matrixRows={telemetry?.model_provider_matrix ?? []}
+            dimensionRows={telemetry?.by_dimension ?? []}
+            dimension={displayedDimension}
+            selectedDimension={effectiveSelectedDimension}
+            onDimensionChange={usage.setPerfDimension}
+            viewMode={matrixViewMode}
+            onViewModeChange={onMatrixViewModeChange}
+            tpsMode={effectiveTpsMode}
+            isTransitioning={usage.isTransitioning}
+            compareSeriesBy={usage.perfCompareSeries?.by}
+            selectedCompareKeys={usage.perfCompareSeries?.keys ?? []}
+            onToggleCompareSeries={usage.togglePerfCompareSeries}
+            onClearCompareSeries={usage.clearPerfCompareSeries}
+            bounds={displayedBounds}
+            activeFilters={usage.filters}
+            credentialDisplayContext={usage.credentialDisplayContext}
+            rankings={usage.cubeDataStale ? undefined : usage.rankings}
+            onInspectEntity={onInspectEntity}
+            drilldownsDisabled={drilldownsDisabled}
+          />
         </>
       )}
     </div>

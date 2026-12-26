@@ -552,9 +552,14 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
       latestResult?.setActiveTab('performance');
     });
     expect(lastCubeCall()?.enabled).toBe(true);
-    expect(lastCubeCall()?.paused).toBe(true);
+    // Cube stays active on performance tab so Performance x Cost scatter gets same-scope cost data.
+    expect(lastCubeCall()?.paused).toBe(false);
     expect(lastClientsCall()?.enabled).toBe(true);
     expect(lastClientsCall()?.paused).toBe(true);
+    act(() => {
+      latestResult?.setActiveTab('stability');
+    });
+    expect(lastCubeCall()?.paused).toBe(true);
     act(() => {
       latestResult?.setActiveTab('rhythm');
     });
@@ -954,6 +959,18 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
       latestResult?.refresh();
     });
     expect(telemetryRefresh).toHaveBeenCalledWith({ force: true });
+    // Performance tab also refreshes Cube so Performance x Cost scatter stays fresh on manual refresh.
+    expect(cubeRefresh).toHaveBeenCalledWith({ force: true });
+
+    cubeRefresh.mockClear();
+    telemetryRefresh.mockClear();
+    act(() => {
+      latestResult?.setActiveTab('stability');
+    });
+    act(() => {
+      latestResult?.refresh();
+    });
+    expect(telemetryRefresh).toHaveBeenCalledWith({ force: true });
     expect(cubeRefresh).not.toHaveBeenCalled();
   });
 
@@ -1118,5 +1135,78 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
     expect(latestResult?.activeDataStale).toBe(true);
     expect(latestResult?.isTransitioning).toBe(true);
     expect(latestResult?.heatmapLoaded).toBe(true);
+  });
+
+  it('manages perfCompareSeries (max 5, mode reset) and forwards seriesBy/seriesKeys only on performance tab', async () => {
+    await mount(['/usage-analytics?tab=performance']);
+    const lastTelemetryCall = () =>
+      useMonitoringAnalyticsTelemetryMock.mock.calls[
+        useMonitoringAnalyticsTelemetryMock.mock.calls.length - 1
+      ]?.[0];
+
+    expect(lastTelemetryCall()?.seriesBy).toBeUndefined();
+    expect(lastTelemetryCall()?.seriesKeys).toBeUndefined();
+
+    act(() => {
+      latestResult?.togglePerfCompareSeries?.('model_provider', {
+        key: 'claude-sonnet-4',
+        secondary_key: 'anthropic',
+      });
+      latestResult?.togglePerfCompareSeries?.('model_provider', {
+        key: 'claude-sonnet-4',
+        secondary_key: 'vertex',
+      });
+    });
+    expect(latestResult?.perfCompareSeries).toEqual({
+      by: 'model_provider',
+      keys: [
+        { key: 'claude-sonnet-4', secondary_key: 'anthropic' },
+        { key: 'claude-sonnet-4', secondary_key: 'vertex' },
+      ],
+    });
+    expect(lastTelemetryCall()?.seriesBy).toBe('model_provider');
+    expect(lastTelemetryCall()?.seriesKeys).toEqual([
+      { key: 'claude-sonnet-4', secondary_key: 'anthropic' },
+      { key: 'claude-sonnet-4', secondary_key: 'vertex' },
+    ]);
+
+    // Switching to stability tab keeps selection state but omits grouped series from stability telemetry queries.
+    act(() => {
+      latestResult?.setActiveTab('stability');
+    });
+    expect(lastTelemetryCall()?.seriesBy).toBeUndefined();
+    expect(lastTelemetryCall()?.seriesKeys).toBeUndefined();
+
+    // Switching back to performance re-forwards seriesBy/seriesKeys; switching seriesBy resets selection.
+    act(() => {
+      latestResult?.setActiveTab('performance');
+    });
+    expect(lastTelemetryCall()?.seriesBy).toBe('model_provider');
+    act(() => {
+      latestResult?.togglePerfCompareSeries?.('provider', { key: 'anthropic' });
+    });
+    expect(latestResult?.perfCompareSeries).toEqual({
+      by: 'provider',
+      keys: [{ key: 'anthropic' }],
+    });
+
+    act(() => {
+      latestResult?.clearPerfCompareSeries?.();
+    });
+    expect(latestResult?.perfCompareSeries).toBeNull();
+
+    // Scoping filter change clears perfCompareSeries so stale keys never persist across populations.
+    act(() => {
+      latestResult?.togglePerfCompareSeries?.('provider', { key: 'anthropic' });
+    });
+    expect(latestResult?.perfCompareSeries).toEqual({
+      by: 'provider',
+      keys: [{ key: 'anthropic' }],
+    });
+    act(() => {
+      latestResult?.setFilters({ model: 'gpt-5' });
+    });
+    expect(latestResult?.perfCompareSeries).toBeNull();
+    expect(lastTelemetryCall()?.seriesBy).toBeUndefined();
   });
 });

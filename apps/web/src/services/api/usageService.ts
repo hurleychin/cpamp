@@ -2222,6 +2222,29 @@ export interface AnalyticsCubeComparisonSeriesPoint {
   avg_latency_ms: number | null;
 }
 
+export interface AnalyticsCubeComparisonEntityTotals {
+  calls: number;
+  priced_calls: number;
+  total_tokens: number;
+  cost_usd: number;
+}
+
+export interface AnalyticsCubeComparisonEntityRow extends AnalyticsCubeComparisonEntityTotals {
+  key: string;
+}
+
+export interface AnalyticsCubeComparisonEntityGroup {
+  items: AnalyticsCubeComparisonEntityRow[];
+  overflow?: AnalyticsCubeComparisonEntityTotals;
+}
+
+export interface AnalyticsCubeComparisonEntities {
+  models: AnalyticsCubeComparisonEntityGroup;
+  providers: AnalyticsCubeComparisonEntityGroup;
+  api_keys: AnalyticsCubeComparisonEntityGroup;
+  credentials: AnalyticsCubeComparisonEntityGroup;
+}
+
 export interface AnalyticsCubeComparison {
   compare_mode?: AnalyticsCubeCompareMode;
   window: AnalyticsCubeWindow;
@@ -2236,6 +2259,7 @@ export interface AnalyticsCubeComparison {
     avg_latency_ms: AnalyticsComparisonMetric;
   };
   series: AnalyticsCubeComparisonSeriesPoint[];
+  entities?: AnalyticsCubeComparisonEntities;
 }
 
 export interface AnalyticsCubeResponse {
@@ -2286,6 +2310,41 @@ export interface AnalyticsClientsResponse {
   categories: AnalyticsClientCategoryRow[];
 }
 
+export type AnalyticsTelemetrySeriesBy = 'model' | 'model_provider' | 'provider' | 'credential';
+
+export type AnalyticsTelemetrySeriesKey =
+  | {
+      key: string;
+      secondary_key?: string;
+    };
+
+export interface AnalyticsTelemetrySeriesPoint {
+  bucket_ms: number;
+  calls: number;
+  failed_calls: number;
+  latency_samples: number;
+  latency_sampled: boolean;
+  latency_avg_ms: number | null;
+  latency_p50_ms: number | null;
+  latency_p95_ms: number | null;
+  ttft_samples: number;
+  ttft_sampled: boolean;
+  ttft_avg_ms: number | null;
+  ttft_p50_ms: number | null;
+  ttft_p95_ms: number | null;
+  tps_samples: number;
+  tps_sampled: boolean;
+  tps_avg: number | null;
+  tps_p50: number | null;
+  tps_p95: number | null;
+}
+
+export interface AnalyticsTelemetryGroupedSeries {
+  key: string;
+  secondary_key?: string;
+  points: AnalyticsTelemetrySeriesPoint[];
+}
+
 export interface AnalyticsTelemetryRequest {
   from_ms: number;
   to_ms: number;
@@ -2293,6 +2352,8 @@ export interface AnalyticsTelemetryRequest {
   granularity?: 'auto' | 'hour' | 'day';
   tps_mode?: AnalyticsTpsMode;
   dimension?: AnalyticsTelemetryDimension;
+  series_by?: AnalyticsTelemetrySeriesBy;
+  series_keys?: AnalyticsTelemetrySeriesKey[];
   search_query?: string;
   search_api_key_hash?: string;
   filters?: MonitoringAnalyticsFilters;
@@ -2423,6 +2484,9 @@ export interface AnalyticsTelemetryResponse {
   };
   failure_groups: AnalyticsFailureGroup[];
   substitution_pairs: AnalyticsSubstitutionPair[];
+  series_by?: AnalyticsTelemetrySeriesBy;
+  series?: AnalyticsTelemetryGroupedSeries[];
+  series_unavailable_reason?: string;
 }
 
 const USAGE_SERVICE_TIMEOUT_MS = 30 * 1000;

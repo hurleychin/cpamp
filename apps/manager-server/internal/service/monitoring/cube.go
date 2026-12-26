@@ -125,6 +125,30 @@ type AnalyticsCubeComparisonMetrics struct {
 	AvgLatencyMS AnalyticsComparisonMetric `json:"avg_latency_ms"`
 }
 
+type AnalyticsCubeComparisonEntityTotals struct {
+	Calls       int64   `json:"calls"`
+	PricedCalls int64   `json:"priced_calls"`
+	TotalTokens int64   `json:"total_tokens"`
+	CostUSD     float64 `json:"cost_usd"`
+}
+
+type AnalyticsCubeComparisonEntityRow struct {
+	Key string `json:"key"`
+	AnalyticsCubeComparisonEntityTotals
+}
+
+type AnalyticsCubeComparisonEntityGroup struct {
+	Items    []AnalyticsCubeComparisonEntityRow   `json:"items"`
+	Overflow *AnalyticsCubeComparisonEntityTotals `json:"overflow,omitempty"`
+}
+
+type AnalyticsCubeComparisonEntities struct {
+	Models      AnalyticsCubeComparisonEntityGroup `json:"models"`
+	Providers   AnalyticsCubeComparisonEntityGroup `json:"providers"`
+	APIKeys     AnalyticsCubeComparisonEntityGroup `json:"api_keys"`
+	Credentials AnalyticsCubeComparisonEntityGroup `json:"credentials"`
+}
+
 type AnalyticsCubeComparison struct {
 	CompareMode   string                               `json:"compare_mode,omitempty"`
 	Window        AnalyticsCubeWindow                  `json:"window"`
@@ -133,6 +157,7 @@ type AnalyticsCubeComparison struct {
 	BaselineMode  string                               `json:"baseline_mode"`
 	ActiveBuckets int                                  `json:"active_buckets"`
 	Metrics       AnalyticsCubeComparisonMetrics       `json:"metrics"`
+	Entities      *AnalyticsCubeComparisonEntities     `json:"entities,omitempty"`
 	Series        []AnalyticsCubeComparisonSeriesPoint `json:"series"`
 }
 
@@ -156,6 +181,7 @@ type cubeWindowResult struct {
 	dims           AnalyticsCubeDims
 	rows           [][]any
 	bucketSummary  map[int64]*cubeBucketTotals
+	entities       *AnalyticsCubeComparisonEntities
 	totals         cubeBucketTotals
 	effectiveRange cubeTimeRange
 }
@@ -525,6 +551,7 @@ func (s *Service) loadCubeWindow(
 		dims:           encoded.dims,
 		rows:           encoded.rows,
 		bucketSummary:  encoded.bucketSummary,
+		entities:       encoded.entities,
 		totals:         encoded.totals,
 		effectiveRange: effectiveRange,
 	}, nil
@@ -537,6 +564,7 @@ type encodedCubePayload struct {
 	rows          [][]any
 	pricing       AnalyticsCubePricing
 	bucketSummary map[int64]*cubeBucketTotals
+	entities      *AnalyticsCubeComparisonEntities
 	totals        cubeBucketTotals
 }
 
@@ -606,7 +634,7 @@ func encodeCubeRows(
 	pricingInfo := buildCubePricingInfo(totalRequests, pricedRequests, historicalBandingPartial, pricingUnavailableBySnapshot)
 
 	if summaryOnly {
-		bucketSummary, totals, err := summarizeCubeForGranularity(ctx, pricedRows, granularity, loc, maxRows)
+		bucketSummary, totals, entities, err := summarizeCubeForGranularity(ctx, pricedRows, granularity, loc, maxRows)
 		if err != nil {
 			return encodedCubePayload{}, err
 		}
@@ -615,6 +643,7 @@ func encodeCubeRows(
 			coarsened:     false,
 			pricing:       pricingInfo,
 			bucketSummary: bucketSummary,
+			entities:      entities,
 			totals:        totals,
 		}, nil
 	}
@@ -674,19 +703,23 @@ func summarizeCubeForGranularity(
 	granularity string,
 	loc *time.Location,
 	maxRows int,
-) (map[int64]*cubeBucketTotals, cubeBucketTotals, error) {
+) (map[int64]*cubeBucketTotals, cubeBucketTotals, *AnalyticsCubeComparisonEntities, error) {
 	bucketSummary := make(map[int64]*cubeBucketTotals)
 	var totals cubeBucketTotals
+	groups := [4]map[string]*AnalyticsCubeComparisonEntityTotals{}
+	for i := range groups {
+		groups[i] = make(map[string]*AnalyticsCubeComparisonEntityTotals)
+	}
 	for _, ev := range sourceRows {
 		if err := ctx.Err(); err != nil {
-			return nil, cubeBucketTotals{}, err
+			return nil, cubeBucketTotals{}, nil, err
 		}
 		r := ev.row
 		bucketMS := cubeBucketMS(r.BucketMS, granularity, loc)
 		bs := bucketSummary[bucketMS]
 		if bs == nil {
 			if len(bucketSummary) >= maxRows {
-				return nil, cubeBucketTotals{}, ErrAnalyticsQueryLimitExceeded
+				return nil, cubeBucketTotals{}, nil, ErrAnalyticsQueryLimitExceeded
 			}
 			bs = &cubeBucketTotals{}
 			bucketSummary[bucketMS] = bs
@@ -698,13 +731,77 @@ func summarizeCubeForGranularity(
 		bs.latencySumMS += r.LatencySumMS
 		bs.latencySamples += r.LatencySamples
 
+		for i, key := range [4]string{r.AnalyticsModel, r.Provider, r.APIKeyHash, r.AuthFileSnapshot} {
+			v := groups[i][key]
+			if v == nil {
+				v = &AnalyticsCubeComparisonEntityTotals{}
+				groups[i][key] = v
+			}
+			v.Calls += r.Calls
+			v.PricedCalls += ev.pricedCalls
+			v.TotalTokens += r.TotalTokens
+			v.CostUSD += ev.costUSD
+		}
+		totals.pricedCalls += ev.pricedCalls
 		totals.calls += r.Calls
 		totals.totalTokens += r.TotalTokens
 		totals.costUSD += ev.costUSD
 		totals.latencySumMS += r.LatencySumMS
 		totals.latencySamples += r.LatencySamples
 	}
-	return bucketSummary, totals, nil
+	return bucketSummary, totals, &AnalyticsCubeComparisonEntities{
+		Models: materializeCubeComparisonEntities(groups[0]), Providers: materializeCubeComparisonEntities(groups[1]),
+		APIKeys: materializeCubeComparisonEntities(groups[2]), Credentials: materializeCubeComparisonEntities(groups[3]),
+	}, nil
+}
+
+func materializeCubeComparisonEntities(values map[string]*AnalyticsCubeComparisonEntityTotals) AnalyticsCubeComparisonEntityGroup {
+	rows := make([]AnalyticsCubeComparisonEntityRow, 0, len(values))
+	for key, totals := range values {
+		rows = append(rows, AnalyticsCubeComparisonEntityRow{Key: key, AnalyticsCubeComparisonEntityTotals: *totals})
+	}
+	return AnalyticsCubeComparisonEntityGroup{Items: rows}
+}
+
+func finalizeCubeComparisonEntities(entities *AnalyticsCubeComparisonEntities, costUnavailable bool) {
+	if entities == nil {
+		return
+	}
+	for _, group := range []*AnalyticsCubeComparisonEntityGroup{&entities.Models, &entities.Providers, &entities.APIKeys, &entities.Credentials} {
+		if costUnavailable {
+			for i := range group.Items {
+				group.Items[i].CostUSD = 0
+			}
+		}
+		slices.SortFunc(group.Items, func(a, b AnalyticsCubeComparisonEntityRow) int {
+			if a.CostUSD > b.CostUSD {
+				return -1
+			}
+			if a.CostUSD < b.CostUSD {
+				return 1
+			}
+			if a.Calls > b.Calls {
+				return -1
+			}
+			if a.Calls < b.Calls {
+				return 1
+			}
+			return strings.Compare(a.Key, b.Key)
+		})
+		if len(group.Items) > 200 {
+			var overflow AnalyticsCubeComparisonEntityTotals
+			for _, row := range group.Items[200:] {
+				overflow.Calls += row.Calls
+				overflow.PricedCalls += row.PricedCalls
+				overflow.TotalTokens += row.TotalTokens
+				overflow.CostUSD += row.CostUSD
+			}
+			group.Items = group.Items[:200]
+			if overflow != (AnalyticsCubeComparisonEntityTotals{}) {
+				group.Overflow = &overflow
+			}
+		}
+	}
 }
 
 func groupCubeForGranularity(
@@ -1020,6 +1117,7 @@ func (s *Service) buildCubeComparison(
 		currCost = 0
 		prevCost = 0
 	}
+	finalizeCubeComparisonEntities(prev.entities, costUnavailable)
 
 	currAvgLatency := 0.0
 	if current.totals.latencySamples > 0 {
@@ -1055,7 +1153,8 @@ func (s *Service) buildCubeComparison(
 			Calls:        callsMetric,
 			AvgLatencyMS: latencyMetric,
 		},
-		Series: series,
+		Entities: prev.entities,
+		Series:   series,
 	}, nil
 }
 

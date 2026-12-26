@@ -15,6 +15,8 @@ import type {
   AnalyticsDistributionStats,
   AnalyticsTelemetryDimension,
   AnalyticsTelemetryDimensionRow,
+  AnalyticsTelemetrySeriesBy,
+  AnalyticsTelemetrySeriesKey,
   AnalyticsTpsMode,
 } from '@/services/api/usageService';
 import { formatCompactNumber, formatDurationMs, UNAVAILABLE_COST_DISPLAY } from '@/utils/usage';
@@ -44,6 +46,7 @@ type MetricSortKey = 'ttft_avg' | 'latency_avg' | 'tps_avg';
 const DEFAULT_GROUP_LIMIT = 6;
 const DEFAULT_MATRIX_LIMIT = 10;
 const MATRIX_BACKEND_CAP = 100;
+const MAX_COMPARE_SERIES = 5;
 const LOW_SAMPLE_THRESHOLD = 5;
 const EPSILON = 1e-6;
 
@@ -57,6 +60,13 @@ export interface ModelProviderMatrixPanelProps {
   onViewModeChange?: (mode: MatrixViewMode) => void;
   tpsMode?: AnalyticsTpsMode;
   isTransitioning?: boolean;
+  compareSeriesBy?: AnalyticsTelemetrySeriesBy;
+  selectedCompareKeys?: AnalyticsTelemetrySeriesKey[];
+  onToggleCompareSeries?: (
+    by: AnalyticsTelemetrySeriesBy,
+    entry: AnalyticsTelemetrySeriesKey
+  ) => void;
+  onClearCompareSeries?: () => void;
   bounds: UsageAnalyticsRangeBounds | null;
   activeFilters: UsageAnalyticsFiltersState;
   credentialDisplayContext?: UsageCredentialDisplayContext;
@@ -245,6 +255,10 @@ export function ModelProviderMatrixPanel({
   onViewModeChange,
   tpsMode = 'exclude_ttft',
   isTransitioning = false,
+  compareSeriesBy,
+  selectedCompareKeys = [],
+  onToggleCompareSeries,
+  onClearCompareSeries,
   bounds,
   activeFilters,
   credentialDisplayContext,
@@ -279,8 +293,27 @@ export function ModelProviderMatrixPanel({
     [t]
   );
 
+  const currentSeriesBy: AnalyticsTelemetrySeriesBy =
+    viewMode === 'cross_provider' ? 'model_provider' : dimension;
+  const activeCompareKeys =
+    compareSeriesBy === currentSeriesBy ? selectedCompareKeys : [];
+  const compareAtLimit = activeCompareKeys.length >= MAX_COMPARE_SERIES;
+
+  const isRowSelectedForCompare = (key: string, secondaryKey?: string): boolean => {
+    const normKey = key.trim();
+    const normSec = secondaryKey?.trim() || undefined;
+    return activeCompareKeys.some(
+      (item) => item.key === normKey && (item.secondary_key ?? undefined) === normSec
+    );
+  };
+
   const handleModeChange = (next: MatrixSwitcherMode) => {
     setExpanded(false);
+    const nextBy: AnalyticsTelemetrySeriesBy =
+      next === 'cross_provider' ? 'model_provider' : next;
+    if (compareSeriesBy && compareSeriesBy !== nextBy) {
+      onClearCompareSeries?.();
+    }
     if (next === 'cross_provider') {
       setViewMode('cross_provider');
       return;
@@ -734,6 +767,24 @@ export function ModelProviderMatrixPanel({
           <h3 className={styles.panelTitle}>{t('usage_analytics.telemetry_matrix_title')}</h3>
         </div>
         <div className={panelStyles.matrixControlsRow}>
+          {activeCompareKeys.length > 0 && onClearCompareSeries ? (
+            <div className={panelStyles.matrixCompareChip} data-testid="matrix-compare-status">
+              <span>
+                {t('usage_analytics.telemetry_compare_selected_count', {
+                  count: activeCompareKeys.length,
+                  max: MAX_COMPARE_SERIES,
+                })}
+              </span>
+              <button
+                type="button"
+                className={panelStyles.matrixCompareClearBtn}
+                data-testid="matrix-compare-clear"
+                onClick={onClearCompareSeries}
+              >
+                {t('usage_analytics.telemetry_compare_clear')}
+              </button>
+            </div>
+          ) : null}
           {isTransitioning ? (
             <span
               className={panelStyles.transitioningHint}
@@ -967,6 +1018,38 @@ export function ModelProviderMatrixPanel({
                                 .filter(Boolean)
                                 .join(' ')}
                             >
+                              {onToggleCompareSeries && attributed ? (
+                                <input
+                                  type="checkbox"
+                                  className={panelStyles.matrixCompareCheckbox}
+                                  checked={isRowSelectedForCompare(row.key, providerLabel)}
+                                  disabled={
+                                    !isRowSelectedForCompare(row.key, providerLabel) &&
+                                    compareAtLimit
+                                  }
+                                  aria-label={t('usage_analytics.telemetry_compare_toggle_row', {
+                                    name: `${row.key} · ${providerLabel}`,
+                                  })}
+                                  title={
+                                    !isRowSelectedForCompare(row.key, providerLabel) &&
+                                    compareAtLimit
+                                      ? t('usage_analytics.telemetry_compare_max_hint', {
+                                          max: MAX_COMPARE_SERIES,
+                                        })
+                                      : t('usage_analytics.telemetry_compare_toggle_row', {
+                                          name: `${row.key} · ${providerLabel}`,
+                                        })
+                                  }
+                                  data-testid={`matrix-compare-check-${rowIdx}`}
+                                  onClick={(event) => event.stopPropagation()}
+                                  onChange={() =>
+                                    onToggleCompareSeries('model_provider', {
+                                      key: row.key,
+                                      secondary_key: providerLabel,
+                                    })
+                                  }
+                                />
+                              ) : null}
                               {attributed ? (
                                 <AnalyticsEntityIcon
                                   candidates={[providerLabel]}
@@ -1076,6 +1159,31 @@ export function ModelProviderMatrixPanel({
                       <td>
                         <div className={styles.telemetryCellPrimary}>
                           <span className={panelStyles.entityNameInline}>
+                            {onToggleCompareSeries && row.key && row.key !== '-' ? (
+                              <input
+                                type="checkbox"
+                                className={panelStyles.matrixCompareCheckbox}
+                                checked={isRowSelectedForCompare(row.key)}
+                                disabled={!isRowSelectedForCompare(row.key) && compareAtLimit}
+                                aria-label={t('usage_analytics.telemetry_compare_toggle_row', {
+                                  name: displayKey,
+                                })}
+                                title={
+                                  !isRowSelectedForCompare(row.key) && compareAtLimit
+                                    ? t('usage_analytics.telemetry_compare_max_hint', {
+                                        max: MAX_COMPARE_SERIES,
+                                      })
+                                    : t('usage_analytics.telemetry_compare_toggle_row', {
+                                        name: displayKey,
+                                      })
+                                }
+                                data-testid={`matrix-compare-check-${idx}`}
+                                onClick={(event) => event.stopPropagation()}
+                                onChange={() =>
+                                  onToggleCompareSeries(dimension, { key: row.key })
+                                }
+                              />
+                            ) : null}
                             <AnalyticsEntityIcon
                               candidates={
                                 dimension === 'credential'

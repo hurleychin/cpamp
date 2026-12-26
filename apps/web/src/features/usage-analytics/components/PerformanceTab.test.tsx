@@ -308,9 +308,13 @@ const createMockUsage = (
     setPerfDimension: vi.fn(),
     perfView: 'tps' as const,
     setPerfView: vi.fn(),
+    perfCompareSeries: null,
+    togglePerfCompareSeries: vi.fn(),
+    clearPerfCompareSeries: vi.fn(),
     bounds: { fromMs: BASE_MS, toMs: BASE_MS + 2 * HOUR_MS },
     resolvedGranularity: 'hour' as const,
     browserTimeZone: 'UTC',
+    cubeLoading: false,
     loading: false,
     clientsLoading: false,
     telemetryLoading: false,
@@ -1322,5 +1326,346 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     expect(getText(tieHeaderAfterSort)).toContain('prov-a / prov-b');
     expect(getText(renderer.root.findByProps({ 'data-testid': 'matrix-row-0' }))).toContain('prov-c');
 
+  });
+
+  it('supports matrix compare checkboxes (max 5 + clear), multi-series compare curves with null gaps, and performance x cost joint scatter', () => {
+    const togglePerfCompareSeries = vi.fn();
+    const clearPerfCompareSeries = vi.fn();
+    const groupedTelemetry = createTelemetryResponse({
+      coverage: {
+        fact_requests: 180,
+        retained_requests: 180,
+        retention_start_ms: BASE_MS - 24 * HOUR_MS,
+        is_truncated_by_retention: false,
+        missing_response_model_calls: 0,
+      },
+      model_provider_matrix: [
+        {
+          key: 'claude-sonnet-4',
+          secondary_key: 'anthropic',
+          calls: 100,
+          failed_calls: 1,
+          success_rate: 99,
+          latency: { samples: 100, sampled: false, min: 300, avg: 520, max: 1100, p50: 480, p95: 950 },
+          ttft: { samples: 100, sampled: false, min: 120, avg: 210, max: 480, p50: 190, p95: 420 },
+          tps: { samples: 100, sampled: false, min: 32, avg: 49, max: 74, p50: 48, p95: 70 },
+        },
+        {
+          key: 'claude-sonnet-4',
+          secondary_key: 'vertex',
+          calls: 80,
+          failed_calls: 2,
+          success_rate: 97.5,
+          latency: { samples: 80, sampled: false, min: 280, avg: 460, max: 980, p50: 430, p95: 880 },
+          ttft: { samples: 80, sampled: false, min: 110, avg: 185, max: 420, p50: 170, p95: 360 },
+          tps: { samples: 80, sampled: false, min: 38, avg: 58, max: 82, p50: 56, p95: 78 },
+        },
+      ],
+      series: [
+        {
+          key: 'claude-sonnet-4',
+          secondary_key: 'anthropic',
+          points: [
+            {
+              bucket_ms: BASE_MS,
+              calls: 60,
+              failed_calls: 0,
+              latency_samples: 60,
+              latency_sampled: false,
+              latency_avg_ms: 480,
+              latency_p50_ms: 450,
+              latency_p95_ms: 920,
+              ttft_samples: 60,
+              ttft_sampled: false,
+              ttft_avg_ms: 190,
+              ttft_p50_ms: 180,
+              ttft_p95_ms: 410,
+              tps_samples: 60,
+              tps_sampled: false,
+              tps_avg: 52.4,
+              tps_p50: 51.0,
+              tps_p95: 72.0,
+            },
+            {
+              bucket_ms: BASE_MS + HOUR_MS,
+              calls: 0,
+              failed_calls: 0,
+              latency_samples: 0,
+              latency_sampled: false,
+              latency_avg_ms: null,
+              latency_p50_ms: null,
+              latency_p95_ms: null,
+              ttft_samples: 0,
+              ttft_sampled: false,
+              ttft_avg_ms: null,
+              ttft_p50_ms: null,
+              ttft_p95_ms: null,
+              tps_samples: 0,
+              tps_sampled: false,
+              tps_avg: null,
+              tps_p50: null,
+              tps_p95: null,
+            },
+          ],
+        },
+        {
+          key: 'claude-sonnet-4',
+          secondary_key: 'vertex',
+          points: [
+            {
+              bucket_ms: BASE_MS,
+              calls: 40,
+              failed_calls: 1,
+              latency_samples: 40,
+              latency_sampled: false,
+              latency_avg_ms: 620,
+              latency_p50_ms: 580,
+              latency_p95_ms: 1120,
+              ttft_samples: 40,
+              ttft_sampled: false,
+              ttft_avg_ms: 260,
+              ttft_p50_ms: 240,
+              ttft_p95_ms: 560,
+              tps_samples: 3,
+              tps_sampled: true,
+              tps_avg: 44.0,
+              tps_p50: 43.0,
+              tps_p95: 60.0,
+            },
+            {
+              bucket_ms: BASE_MS + HOUR_MS,
+              calls: 35,
+              failed_calls: 0,
+              latency_samples: 35,
+              latency_sampled: false,
+              latency_avg_ms: 590,
+              latency_p50_ms: 550,
+              latency_p95_ms: 1040,
+              ttft_samples: 35,
+              ttft_sampled: false,
+              ttft_avg_ms: 250,
+              ttft_p50_ms: 230,
+              ttft_p95_ms: 520,
+              tps_samples: 35,
+              tps_sampled: false,
+              tps_avg: 46.2,
+              tps_p50: 45.0,
+              tps_p95: 62.0,
+            },
+          ],
+        },
+      ],
+    });
+
+    const setPerfView = vi.fn();
+    const usageWithCompare = createMockUsage(groupedTelemetry, {
+      setPerfView,
+      perfCompareSeries: {
+        by: 'model_provider',
+        keys: [
+          { key: 'claude-sonnet-4', secondary_key: 'anthropic' },
+          { key: 'claude-sonnet-4', secondary_key: 'vertex' },
+        ],
+      },
+      togglePerfCompareSeries,
+      clearPerfCompareSeries,
+      cube: {
+        generated_at_ms: BASE_MS,
+        source: 'cube',
+        window: {
+          from_ms: BASE_MS,
+          to_ms: BASE_MS + 2 * HOUR_MS,
+          timezone: 'UTC',
+          requested_granularity: 'hour',
+          granularity: 'hour',
+          coarsened: false,
+        },
+        coverage: {
+          scope: 'time_range',
+          mode: 'raw',
+          raw_complete: true,
+          core_aggregate_used: false,
+          raw_deleted_event_count: 0,
+          min_deleted_timestamp_ms: 0,
+          max_deleted_timestamp_ms: 0,
+          fidelity_limitations: [],
+        },
+        pricing: {
+          pricing_unavailable: false,
+          priced_requests: 100,
+          total_requests: 180,
+          priced_ratio: 100 / 180,
+          historical_banding_partial: false,
+        },
+        dims: {
+          models: ['claude-sonnet-4'],
+          providers: ['anthropic', 'vertex'],
+          api_keys: [''],
+          credentials: [''],
+        },
+        columns: [],
+        rows: [],
+      },
+      filteredCubeRows: [
+        [BASE_MS, 0, 0, 0, 0, 0, 100, 800_000, 200_000, 0, 800_000, 0, 0, 200_000, 1_000_000, 6.5, 100, 52_000, 100, 21_000, 100, 100, 200_000, 4000],
+      ],
+    });
+
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<PerformanceTab usage={usageWithCompare} />);
+    });
+
+    // Multi-series compare chart is active and disconnects null 0-sample buckets.
+    const compareChartWrap = renderer.root.findByProps({
+      'data-testid': 'performance-chart-compare',
+    });
+    const compareChart = compareChartWrap.findByType(EChartsView);
+    const compareSeries = compareChart.props.option.series as Array<{
+      name: string;
+      connectNulls?: boolean;
+      data: Array<number | null>;
+    }>;
+    expect(compareSeries).toHaveLength(2);
+    expect(compareSeries[0].connectNulls).toBe(false);
+    expect(compareSeries[0].data[1]).toBeNull();
+
+    // Matrix status chip shows selected count and clear button invokes clearPerfCompareSeries.
+    expect(
+      getText(renderer.root.findByProps({ 'data-testid': 'matrix-compare-status' }))
+    ).toContain('usage_analytics.telemetry_compare_selected_count');
+    const clearBtn = renderer.root.findByProps({ 'data-testid': 'matrix-compare-clear' });
+    act(() => {
+      clearBtn.props.onClick();
+    });
+    expect(clearPerfCompareSeries).toHaveBeenCalledTimes(1);
+
+    // Checkbox toggle calls togglePerfCompareSeries with structured key.
+    const checkboxes = renderer.root.findAllByProps({ type: 'checkbox' });
+    expect(checkboxes.length).toBeGreaterThan(0);
+    act(() => {
+      checkboxes[0].props.onChange({ stopPropagation: vi.fn() });
+    });
+    expect(togglePerfCompareSeries).toHaveBeenCalledWith(
+      'model_provider',
+      expect.objectContaining({ key: expect.any(String) })
+    );
+
+    // Switch to Performance x Cost joint scatter mode.
+    const perfCostTab = renderer.root.findByProps({ 'data-testid': 'perf-view-perf-cost' });
+    act(() => {
+      perfCostTab.props.onClick();
+    });
+    const perfCostWrap = renderer.root.findByProps({
+      'data-testid': 'performance-chart-perf-cost',
+    });
+    const perfCostChart = perfCostWrap.findByType(EChartsView);
+    const scatterSeries = perfCostChart.props.option.series as Array<{
+      type: string;
+      data: Array<{
+        meta: { label: string; costPerMillion: number | null; pricingStatus: string };
+      }>;
+    }>;
+    expect(scatterSeries[0].type).toBe('scatter');
+    const pricedPoint = scatterSeries[0].data.find(
+      (d) => d.meta.label === 'claude-sonnet-4 · anthropic'
+    );
+    const unpricedPoint = scatterSeries[0].data.find(
+      (d) => d.meta.label === 'claude-sonnet-4 · vertex'
+    );
+    expect(pricedPoint?.meta.costPerMillion).toBeCloseTo(6.5, 4);
+    expect(pricedPoint?.meta.pricingStatus).toBe('priced');
+    expect(unpricedPoint?.meta.costPerMillion).toBeNull();
+    expect(unpricedPoint?.meta.pricingStatus).toBe('unpriced');
+    expect(
+      renderer.root.findByProps({ 'data-testid': 'perf-cost-legend' })
+    ).toBeDefined();
+
+    // Stale telemetry, stale cube, retention truncation, historical_banding_partial, or search filter keep Performance x Cost points neutral.
+    for (const mismatchOverrides of [
+      { telemetryDataStale: true },
+      { cubeDataStale: true },
+      { cubeLoading: true },
+      { telemetryLoading: true },
+      {
+        // Fixed-window refresh where Telemetry saw 1 newly arrived unpriced call (101) while Cube still has 100 calls.
+        telemetryData: {
+          ...groupedTelemetry,
+          model_provider_matrix: groupedTelemetry.model_provider_matrix.map((row) =>
+            row.key === 'claude-sonnet-4' && row.secondary_key === 'anthropic'
+              ? { ...row, calls: 101 }
+              : row
+          ),
+        },
+      },
+      {
+        telemetryData: {
+          ...groupedTelemetry,
+          coverage: { ...groupedTelemetry.coverage, is_truncated_by_retention: true },
+        },
+      },
+      {
+        cube: {
+          ...usageWithCompare.cube!,
+          pricing: { ...usageWithCompare.cube!.pricing, historical_banding_partial: true },
+        },
+      },
+      {
+        filters: { ...usageWithCompare.filters, searchQuery: 'claude' },
+      },
+    ]) {
+      act(() => {
+        renderer.update(
+          <PerformanceTab usage={{ ...usageWithCompare, ...mismatchOverrides }} />
+        );
+      });
+      const neutralWrap = renderer.root.findByProps({
+        'data-testid': 'performance-chart-perf-cost',
+      });
+      const neutralChart = neutralWrap.findByType(EChartsView);
+      const neutralSeries = neutralChart.props.option.series as Array<{
+        data: Array<{ meta: { label: string; costPerMillion: number | null; pricingStatus: string } }>;
+      }>;
+      const neutralPoint = neutralSeries[0].data.find(
+        (d) => d.meta.label === 'claude-sonnet-4 · anthropic'
+      );
+      expect(neutralPoint?.meta.costPerMillion).toBeNull();
+      expect(neutralPoint?.meta.pricingStatus).not.toBe('priced');
+    }
+
+    // Bucket cap reason preserves base overview chart and renders an inline cap notice.
+    act(() => {
+      renderer.update(
+        <PerformanceTab
+          usage={createMockUsage(
+            createTelemetryResponse({
+              series: undefined,
+              series_by: 'model',
+              series_unavailable_reason: 'bucket_cap_exceeded',
+            }),
+            {
+              perfCompareSeries: {
+                by: 'model',
+                keys: [{ key: 'claude-sonnet-4' }],
+              },
+            }
+          )}
+        />
+      );
+    });
+    const timelineTab = renderer.root.findAllByType('button').find((b) =>
+      getText(b).includes('usage_analytics.telemetry_view_timeline')
+    );
+    if (timelineTab) {
+      act(() => {
+        timelineTab.props.onClick();
+      });
+    }
+    expect(
+      renderer.root.findByProps({ 'data-testid': 'perf-compare-unavailable-notice' })
+    ).toBeDefined();
+    expect(
+      renderer.root.findByProps({ 'data-testid': 'performance-chart-tps' })
+    ).toBeDefined();
   });
 });

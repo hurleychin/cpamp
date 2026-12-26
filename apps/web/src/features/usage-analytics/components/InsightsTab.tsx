@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { IconTriangleAlert } from '@/components/ui/icons';
 import {
@@ -7,6 +7,7 @@ import {
   WorkspaceTableSkeleton,
 } from '@/components/ui/Skeleton';
 import type { AnalyticsClientCategoryRow } from '@/services/api/usageService';
+import { CostAttributionWaterfall } from '../charts/CostAttributionWaterfall';
 import { CubeTrendChart } from '../charts/CubeTrendChart';
 import { SankeyFlowChart } from '../charts/SankeyFlowChart';
 import type { UseUsageAnalyticsReturn } from '../hooks/useUsageAnalytics';
@@ -16,6 +17,11 @@ import {
   type CubeEntityRow,
   type SankeyFlowNode,
 } from '../model/cubePivot';
+import {
+  computeCostAttribution,
+  type CostAttributionDimension,
+} from '../model/costAttribution';
+import { resolveCredentialMetadata } from '../model/filters';
 import { EntityBreakdownWorkbench } from './EntityBreakdownWorkbench';
 import type { EntityDrawerTarget } from './EntityDetailDrawer';
 import { HeadlineMetricTiles } from './HeadlineMetricTiles';
@@ -29,6 +35,95 @@ export interface InsightsTabProps {
 
 export function InsightsTab({ usage, onInspectEntity }: InsightsTabProps) {
   const { t } = useTranslation();
+  const [attributionDimension, setAttributionDimension] =
+    useState<CostAttributionDimension>('models');
+
+  const handleSelectAttributionKey = useCallback(
+    (dimension: CostAttributionDimension, key: string) => {
+      if (!key) return;
+      if (dimension === 'models') usage.toggleFilterDimension('model', key);
+      else if (dimension === 'providers') usage.toggleFilterDimension('provider', key);
+      else if (dimension === 'apiKeys') usage.toggleFilterDimension('apiKeyHash', key);
+      else usage.toggleFilterDimension('credential', key);
+    },
+    [usage]
+  );
+
+  const comparisonEntities = usage.cube?.comparison?.entities;
+  const currentAttributionEntityRows = useMemo<readonly CubeEntityRow[]>(() => {
+    if (attributionDimension === 'models') return usage.rankings.models;
+    if (attributionDimension === 'providers') return usage.rankings.providers;
+    if (attributionDimension === 'apiKeys') return usage.rankings.apiKeys;
+    return usage.rankings.credentials;
+  }, [attributionDimension, usage.rankings]);
+
+  const costAttribution = useMemo(() => {
+    if (
+      !usage.compare ||
+      !comparisonEntities ||
+      usage.isCubeDimensionFiltered ||
+      usage.isCubeFiltered ||
+      !usage.headlineMetrics.comparisonAvailable
+    ) {
+      return null;
+    }
+    const comparison = usage.cube?.comparison;
+    const comparisonGroup =
+      attributionDimension === 'models'
+        ? comparisonEntities.models
+        : attributionDimension === 'providers'
+          ? comparisonEntities.providers
+          : attributionDimension === 'apiKeys'
+            ? comparisonEntities.api_keys
+            : comparisonEntities.credentials;
+    const partialPricing =
+      (usage.cube?.pricing.priced_ratio ?? 1) < 1 ||
+      Boolean(usage.cube?.pricing.historical_banding_partial) ||
+      (comparison?.pricing.priced_ratio ?? 1) < 1 ||
+      Boolean(comparison?.pricing.historical_banding_partial);
+
+    return computeCostAttribution({
+      dimension: attributionDimension,
+      currentRows: currentAttributionEntityRows.map((row) => ({
+        key: row.rawKey,
+        label: row.label,
+        costUsdRaw: row.costUsdRaw,
+        calls: row.calls,
+        pricedCalls: row.pricedCalls,
+        totalTokens: row.totalTokens,
+      })),
+      comparisonGroup:
+        comparison?.baseline_mode === 'unavailable' ? null : comparisonGroup,
+      currentTotalCost: usage.headlineMetrics.costUsdRaw,
+      previousTotalCost: comparison?.metrics.cost_usd.previous ?? 0,
+      pricingUnavailable: usage.pricingUnavailable,
+      comparisonPricingUnavailable: usage.comparisonPricingUnavailable,
+      partialPricing,
+      labelResolver: (key) => {
+        if (attributionDimension === 'apiKeys') {
+          return usage.apiKeyDisplayMap.get(key.toLowerCase())?.label ?? key;
+        }
+        if (attributionDimension === 'credentials') {
+          return resolveCredentialMetadata(key, usage.credentialDisplayContext).label;
+        }
+        return key;
+      },
+    });
+  }, [
+    attributionDimension,
+    comparisonEntities,
+    currentAttributionEntityRows,
+    usage.apiKeyDisplayMap,
+    usage.compare,
+    usage.comparisonPricingUnavailable,
+    usage.credentialDisplayContext,
+    usage.cube,
+    usage.headlineMetrics.comparisonAvailable,
+    usage.headlineMetrics.costUsdRaw,
+    usage.isCubeDimensionFiltered,
+    usage.isCubeFiltered,
+    usage.pricingUnavailable,
+  ]);
   const handleSelectKeyModelPair = useCallback(
     (apiKeyHash: string, model: string) => {
       const samePair =
@@ -244,6 +339,17 @@ export function InsightsTab({ usage, onInspectEntity }: InsightsTabProps) {
         pricingUnavailable={usage.pricingUnavailable}
         tokenScope={usage.anatomyScope}
       />
+
+      {costAttribution ? (
+        <CostAttributionWaterfall
+          attribution={costAttribution}
+          dimension={attributionDimension}
+          onDimensionChange={setAttributionDimension}
+          currentEntityRows={currentAttributionEntityRows}
+          onInspectEntity={onInspectEntity}
+          onSelectEntityKey={handleSelectAttributionKey}
+        />
+      ) : null}
 
       <EntityBreakdownWorkbench
         rankings={usage.workbenchRankings ?? usage.rankings}

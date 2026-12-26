@@ -1355,3 +1355,106 @@ td.colAction {
     border-bottom: 0;
   }
 }
+
+.matrixCompareCheckbox {
+  width: 14px;
+  height: 14px;
+  margin: 0 2px 0 0;
+  accent-color: var(--primary-solid);
+  cursor: pointer;
+  flex-shrink: 0;
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+}
+
+.matrixCompareChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: var(--app-radius-pill);
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.matrixCompareClearBtn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--primary-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
+.compareToolbarRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: var(--app-radius-sm);
+  border: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+}
+
+.compareToolbarGroup {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.compareSeriesHint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.perfCostLegendRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.perfCostLegendScale {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.perfCostLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.perfCostSwatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: var(--app-radius-pill);
+  border: 1.5px solid transparent;
+  box-sizing: border-box;
+}
+
+.perfCostSwatchUnpriced {
+  border-style: dashed;
+}

@@ -14,16 +14,32 @@ import { EChartsView } from '@/components/charts/EChartsView';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { SegmentedTabs, type SegmentedTabItem } from '@/components/ui/SegmentedTabs';
 import type {
+  AnalyticsCubeResponse,
   AnalyticsTelemetryBucket,
+  AnalyticsTelemetryDimensionRow,
+  AnalyticsTelemetryGroupedSeries,
   AnalyticsTelemetryResponse,
   AnalyticsTelemetryScatterPoint,
+  AnalyticsTelemetrySeriesBy,
+  AnalyticsTelemetrySeriesKey,
+  AnalyticsTelemetrySeriesPoint,
   AnalyticsTpsMode,
 } from '@/services/api/usageService';
 import { useThemeStore } from '@/stores';
 import { getDataPalette, hexToRgba } from '@/utils/dataPalette';
-import { formatCompactNumber, formatDurationMs, UNAVAILABLE_COST_DISPLAY } from '@/utils/usage';
-import { formatLocalBucketLabel } from '../model/filters';
-import type { UsageAnalyticsResolvedGranularity, UsagePerformanceView } from '../model/types';
+import {
+  formatCompactNumber,
+  formatDurationMs,
+  formatUsd,
+  UNAVAILABLE_COST_DISPLAY,
+} from '@/utils/usage';
+import { CUBE_COL } from '../model/cubePivot';
+import { formatLocalBucketLabel, resolveCredentialMetadata } from '../model/filters';
+import type {
+  UsageAnalyticsResolvedGranularity,
+  UsageCredentialDisplayContext,
+  UsagePerformanceView,
+} from '../model/types';
 import {
   escapeHtml,
   getTooltipOption,
@@ -46,14 +62,49 @@ type PerformanceChartOption = ComposeOption<
   | MarkLineComponentOption
 >;
 
-type ChartPanelMode = 'timeline' | 'scatter';
+type ChartPanelMode = 'timeline' | 'scatter' | 'perf_cost';
 type ScatterScaleMode = 'p99' | 'all' | 'log';
+type CompareMetricKey = 'tps' | 'ttft' | 'latency';
+type CompareStatKey = 'p50' | 'p95' | 'avg';
+
+const LOW_SAMPLE_THRESHOLD = 5;
 
 interface ScatterDatum {
   value: [number, number];
   point: AnalyticsTelemetryScatterPoint;
 }
 
+interface PerfCostDatum {
+  value: [number, number];
+  symbolSize: number;
+  itemStyle: {
+    color: string;
+    borderColor: string;
+    borderWidth: number;
+    borderType?: 'solid' | 'dashed' | 'dotted';
+  };
+  emphasis?: {
+    scale?: number;
+    itemStyle?: {
+      borderWidth?: number;
+      shadowBlur?: number;
+      shadowColor?: string;
+    };
+  };
+  meta: {
+    label: string;
+    model: string;
+    provider: string;
+    ttftMs: number;
+    tps: number;
+    calls: number;
+    failureRatePct: number;
+    ttftSamples: number;
+    tpsSamples: number;
+    costPerMillion: number | null;
+    pricingStatus: 'priced' | 'partial' | 'unpriced';
+  };
+}
 interface TimelineSlot {
   bucketMs: number;
   bucket: AnalyticsTelemetryBucket | null;
@@ -228,6 +279,55 @@ export interface PerformanceChartProps {
   tpsMode: AnalyticsTpsMode;
   onTpsModeChange: (mode: AnalyticsTpsMode) => void;
   loading?: boolean;
+  groupedSeries?: AnalyticsTelemetryGroupedSeries[];
+  groupedSeriesBy?: AnalyticsTelemetrySeriesBy;
+  selectedCompareKeys?: AnalyticsTelemetrySeriesKey[];
+  responseSeriesBy?: AnalyticsTelemetrySeriesBy;
+  seriesUnavailableReason?: string;
+  onClearCompareSeries?: () => void;
+  matrixRows?: AnalyticsTelemetryDimensionRow[];
+  dimensionRows?: AnalyticsTelemetryDimensionRow[];
+  cube?: AnalyticsCubeResponse | null;
+  filteredCubeRows?: number[][];
+  pricingUnavailable?: boolean;
+  credentialDisplayContext?: UsageCredentialDisplayContext;
+}
+
+function readSeriesPointMetric(
+  point: AnalyticsTelemetrySeriesPoint | undefined,
+  metric: CompareMetricKey,
+  stat: CompareStatKey
+): { value: number | null; samples: number; sampled: boolean } {
+  if (!point) return { value: null, samples: 0, sampled: false };
+  if (metric === 'tps') {
+    const value =
+      stat === 'p50' ? point.tps_p50 : stat === 'p95' ? point.tps_p95 : point.tps_avg;
+    return {
+      value: point.tps_samples > 0 && isFiniteNumber(value) ? value : null,
+      samples: point.tps_samples,
+      sampled: point.tps_sampled,
+    };
+  }
+  if (metric === 'ttft') {
+    const value =
+      stat === 'p50' ? point.ttft_p50_ms : stat === 'p95' ? point.ttft_p95_ms : point.ttft_avg_ms;
+    return {
+      value: point.ttft_samples > 0 && isFiniteNumber(value) ? value : null,
+      samples: point.ttft_samples,
+      sampled: point.ttft_sampled,
+    };
+  }
+  const value =
+    stat === 'p50'
+      ? point.latency_p50_ms
+      : stat === 'p95'
+        ? point.latency_p95_ms
+        : point.latency_avg_ms;
+  return {
+    value: point.latency_samples > 0 && isFiniteNumber(value) ? value : null,
+    samples: point.latency_samples,
+    sampled: point.latency_sampled,
+  };
 }
 
 export function PerformanceChart({
@@ -240,20 +340,74 @@ export function PerformanceChart({
   tpsMode,
   onTpsModeChange,
   loading = false,
+  groupedSeries,
+  groupedSeriesBy,
+  selectedCompareKeys,
+  responseSeriesBy,
+  seriesUnavailableReason,
+  onClearCompareSeries,
+  matrixRows = [],
+  dimensionRows = [],
+  cube = null,
+  filteredCubeRows = [],
+  pricingUnavailable = false,
+  credentialDisplayContext,
 }: PerformanceChartProps) {
   const { t } = useTranslation();
   const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
   const chartTheme = useUsageChartTheme();
   const palette = useMemo(() => getDataPalette(resolvedTheme), [resolvedTheme]);
   const [scatterScale, setScatterScale] = useState<ScatterScaleMode>('p99');
+  const [perfCostMode, setPerfCostMode] = useState(false);
+  const [showOverviewWithCompare, setShowOverviewWithCompare] = useState(false);
+  const [compareMetric, setCompareMetric] = useState<CompareMetricKey>('tps');
+  const [compareStat, setCompareStat] = useState<CompareStatKey>('p50');
 
-  const panelMode: ChartPanelMode = view === 'scatter' ? 'scatter' : 'timeline';
+  const activeGroupedSeries = useMemo(() => {
+    if (!groupedSeries || groupedSeries.length === 0) return [];
+    if (responseSeriesBy && groupedSeriesBy && responseSeriesBy !== groupedSeriesBy) {
+      return [];
+    }
+    if (selectedCompareKeys) {
+      if (selectedCompareKeys.length === 0) return [];
+      const allowed = new Set(
+        selectedCompareKeys.map(
+          (item) => `${item.key.trim()}\u0000${item.secondary_key?.trim() ?? ''}`
+        )
+      );
+      return groupedSeries.filter((entry) =>
+        allowed.has(`${entry.key.trim()}\u0000${entry.secondary_key?.trim() ?? ''}`)
+      );
+    }
+    return groupedSeries;
+  }, [groupedSeries, groupedSeriesBy, responseSeriesBy, selectedCompareKeys]);
+
+  const panelMode: ChartPanelMode = perfCostMode
+    ? 'perf_cost'
+    : view === 'scatter'
+      ? 'scatter'
+      : 'timeline';
+  const hasGroupedSeries = activeGroupedSeries.length > 0;
+  const showSeriesCapNotice = Boolean(
+    panelMode === 'timeline' &&
+      !hasGroupedSeries &&
+      seriesUnavailableReason &&
+      selectedCompareKeys &&
+      selectedCompareKeys.length > 0
+  );
+  const isMultiSeriesCompareActive =
+    panelMode === 'timeline' && hasGroupedSeries && !showOverviewWithCompare;
   const resolvedGranularity: 'hour' | 'day' = granularity === 'day' ? 'day' : 'hour';
 
   const modeTabs = useMemo<SegmentedTabItem<ChartPanelMode>[]>(
     () => [
       { id: 'timeline', label: t('usage_analytics.telemetry_view_timeline') },
       { id: 'scatter', label: t('usage_analytics.telemetry_view_outliers') },
+      {
+        id: 'perf_cost',
+        label: t('usage_analytics.telemetry_view_perf_cost'),
+        testId: 'perf-view-perf-cost',
+      },
     ],
     [t]
   );
@@ -275,6 +429,180 @@ export function PerformanceChart({
     [t]
   );
 
+  const compareViewTabs = useMemo<SegmentedTabItem<'compare' | 'overview'>[]>(
+    () => [
+      {
+        id: 'compare',
+        label: t('usage_analytics.telemetry_compare_tab_multi', {
+          count: activeGroupedSeries.length,
+        }),
+        testId: 'perf-compare-mode-multi',
+      },
+      {
+        id: 'overview',
+        label: t('usage_analytics.telemetry_compare_tab_overview'),
+        testId: 'perf-compare-mode-overview',
+      },
+    ],
+    [activeGroupedSeries.length, t]
+  );
+
+  const compareMetricTabs = useMemo<SegmentedTabItem<CompareMetricKey>[]>(
+    () => [
+      { id: 'tps', label: t('usage_analytics.telemetry_compare_metric_tps'), testId: 'perf-compare-metric-tps' },
+      { id: 'ttft', label: t('usage_analytics.telemetry_compare_metric_ttft'), testId: 'perf-compare-metric-ttft' },
+      {
+        id: 'latency',
+        label: t('usage_analytics.telemetry_compare_metric_latency'),
+        testId: 'perf-compare-metric-latency',
+      },
+    ],
+    [t]
+  );
+
+  const compareStatTabs = useMemo<SegmentedTabItem<CompareStatKey>[]>(
+    () => [
+      { id: 'p50', label: 'P50', testId: 'perf-compare-stat-p50' },
+      { id: 'p95', label: 'P95', testId: 'perf-compare-stat-p95' },
+      { id: 'avg', label: t('usage_analytics.telemetry_series_avg'), testId: 'perf-compare-stat-avg' },
+    ],
+    [t]
+  );
+
+  const perfCostPoints = useMemo<PerfCostDatum[]>(() => {
+    const attributedMatrix = matrixRows.filter(
+      (row) => row.key && row.key !== '-' && row.secondary_key && row.secondary_key !== '-'
+    );
+    const sourceRows = attributedMatrix.length > 0 ? attributedMatrix : dimensionRows;
+    const isPairMode = attributedMatrix.length > 0;
+
+    const costMap = new Map<
+      string,
+      { calls: number; pricedCalls: number; totalTokens: number; costUsd: number }
+    >();
+    if (cube && !pricingUnavailable && filteredCubeRows.length > 0) {
+      for (const row of filteredCubeRows) {
+        const model = cube.dims.models[row[CUBE_COL.MODEL_IDX]] ?? '';
+        const provider = cube.dims.providers[row[CUBE_COL.PROVIDER_IDX]] ?? '';
+        const mapKey = isPairMode ? `${model}\u0000${provider}` : model;
+        if (!model) continue;
+        const prev = costMap.get(mapKey) ?? { calls: 0, pricedCalls: 0, totalTokens: 0, costUsd: 0 };
+        prev.calls += row[CUBE_COL.CALLS] ?? 0;
+        prev.pricedCalls += row[CUBE_COL.PRICED_CALLS] ?? 0;
+        prev.totalTokens += row[CUBE_COL.TOTAL_TOKENS] ?? 0;
+        prev.costUsd += row[CUBE_COL.COST_USD] ?? 0;
+        costMap.set(mapKey, prev);
+      }
+    }
+
+    const rawPoints: Array<{
+      label: string;
+      model: string;
+      provider: string;
+      ttftMs: number;
+      tps: number;
+      calls: number;
+      failureRatePct: number;
+      ttftSamples: number;
+      tpsSamples: number;
+      costPerMillion: number | null;
+      pricingStatus: 'priced' | 'partial' | 'unpriced';
+    }> = [];
+
+    for (const row of sourceRows) {
+      const ttftVal =
+        row.ttft.samples > 0 && isFiniteNumber(row.ttft.p50)
+          ? row.ttft.p50
+          : row.ttft.samples > 0 && isFiniteNumber(row.ttft.avg)
+            ? row.ttft.avg
+            : null;
+      const tpsVal =
+        row.tps.samples > 0 && isFiniteNumber(row.tps.p50)
+          ? row.tps.p50
+          : row.tps.samples > 0 && isFiniteNumber(row.tps.avg)
+            ? row.tps.avg
+            : null;
+      if (ttftVal === null || tpsVal === null) continue;
+
+      const model = row.key;
+      const provider = isPairMode ? (row.secondary_key ?? '') : '';
+      const mapKey = isPairMode ? `${model}\u0000${provider}` : model;
+      const costAgg = costMap.get(mapKey);
+      let costPerMillion: number | null = null;
+      let pricingStatus: 'priced' | 'partial' | 'unpriced' = 'unpriced';
+      const historicalBandingPartial = Boolean(cube?.pricing?.historical_banding_partial);
+      if (costAgg && !pricingUnavailable && costAgg.totalTokens > 0 && costAgg.pricedCalls > 0) {
+        if (
+          !historicalBandingPartial &&
+          costAgg.calls === row.calls &&
+          costAgg.pricedCalls >= row.calls
+        ) {
+          costPerMillion = (costAgg.costUsd * 1_000_000) / costAgg.totalTokens;
+          pricingStatus = 'priced';
+        } else {
+          pricingStatus = 'partial';
+        }
+      }
+      const failureRatePct =
+        row.calls > 0 ? Math.min(100, Math.max(0, (row.failed_calls / row.calls) * 100)) : 0;
+      rawPoints.push({
+        label: provider ? `${model} · ${provider}` : model,
+        model,
+        provider,
+        ttftMs: ttftVal,
+        tps: tpsVal,
+        calls: row.calls,
+        failureRatePct,
+        ttftSamples: row.ttft.samples,
+        tpsSamples: row.tps.samples,
+        costPerMillion,
+        pricingStatus,
+      });
+    }
+
+    const maxCalls = Math.max(1, ...rawPoints.map((pt) => pt.calls));
+    const pricedCosts = rawPoints
+      .map((pt) => pt.costPerMillion)
+      .filter((v): v is number => v !== null && Number.isFinite(v));
+    const minCost = pricedCosts.length > 0 ? Math.min(...pricedCosts) : 0;
+    const maxCost = pricedCosts.length > 0 ? Math.max(...pricedCosts) : 0;
+
+    const isDark = resolvedTheme === 'dark';
+    const pickCostColor = (costPerMillion: number | null): string => {
+      if (costPerMillion === null) return palette.slateMuted;
+      if (maxCost <= minCost) return palette.blue;
+      const ratio = (costPerMillion - minCost) / (maxCost - minCost);
+      if (ratio <= 0.33) return palette.teal;
+      if (ratio <= 0.66) return palette.blue;
+      return palette.amber;
+    };
+
+    return rawPoints.map((pt) => {
+      const sizeRatio = Math.sqrt(pt.calls / maxCalls);
+      const symbolSize = Math.round(14 + sizeRatio * 26);
+      const isPriced = pt.costPerMillion !== null;
+      const fill = pickCostColor(pt.costPerMillion);
+      return {
+        value: [pt.ttftMs, pt.tps],
+        symbolSize,
+        itemStyle: {
+          color: hexToRgba(fill, isPriced ? (isDark ? 0.36 : 0.24) : isDark ? 0.2 : 0.14),
+          borderColor: fill,
+          borderWidth: isPriced ? 1.75 : 1.5,
+          ...(isPriced ? {} : { borderType: 'dashed' as const }),
+        },
+        emphasis: {
+          scale: 1.15,
+          itemStyle: {
+            borderWidth: 2.25,
+            shadowBlur: 12,
+            shadowColor: hexToRgba(fill, isDark ? 0.42 : 0.28),
+          },
+        },
+        meta: pt,
+      };
+    });
+  }, [cube, dimensionRows, filteredCubeRows, matrixRows, palette, pricingUnavailable, resolvedTheme]);
   const hasAnyAvg = useMemo(
     () =>
       buckets.some(
@@ -300,11 +628,11 @@ export function PerformanceChart({
   const useLegacyP50 = !hasAnyAvg && hasAnyLegacyP50;
 
   const isEmpty = useMemo(() => {
+    if (panelMode === 'perf_cost') return perfCostPoints.length === 0;
     if (panelMode === 'scatter') return scatter.length === 0;
     if (buckets.length === 0) return true;
     return !hasAnyAvg && !hasAnyLegacyP50 && !buckets.some((b) => b.calls > 0);
-  }, [buckets, hasAnyAvg, hasAnyLegacyP50, panelMode, scatter.length]);
-
+  }, [buckets, hasAnyAvg, hasAnyLegacyP50, panelMode, perfCostPoints.length, scatter.length]);
   const isElevatedFailureBucket = (bucket: AnalyticsTelemetryBucket): boolean => {
     if (bucket.failed_calls <= 0) return false;
     if (bucket.calls > 0 && bucket.failed_calls >= bucket.calls) return true;
@@ -314,6 +642,7 @@ export function PerformanceChart({
 
   const anomalySummary = useMemo<TrendAnomalySummary | null>(() => {
     if (isEmpty) return null;
+    if (panelMode === 'perf_cost' || isMultiSeriesCompareActive) return null;
 
     if (panelMode === 'scatter') {
       const valid = scatter.filter(
@@ -500,12 +829,255 @@ export function PerformanceChart({
       tone: 'warn',
       text: parts.join(' · '),
     };
-  }, [buckets, isEmpty, panelMode, resolvedGranularity, scatter, summary, t, useLegacyP50]);
+  }, [
+    buckets,
+    isEmpty,
+    isMultiSeriesCompareActive,
+    panelMode,
+    resolvedGranularity,
+    scatter,
+    summary,
+    t,
+    useLegacyP50,
+  ]);
 
   const { option, clippedOutliersCount } = useMemo<{
     option: PerformanceChartOption;
     clippedOutliersCount: number;
   }>(() => {
+    if (panelMode === 'perf_cost') {
+      const tpsUnit = tpsMode === 'include_ttft' ? 'tok/s (incl. TTFT)' : 'tok/s';
+      return {
+        clippedOutliersCount: 0,
+        option: {
+          animation: false,
+          grid: { left: 58, right: 24, top: 24, bottom: 48 },
+          tooltip: {
+            ...getTooltipOption(chartTheme),
+            trigger: 'item',
+            formatter: (raw: unknown) => {
+              if (!raw || typeof raw !== 'object' || !('data' in raw)) return '';
+              const datum = raw.data as PerfCostDatum | undefined;
+              const m = datum?.meta;
+              if (!m) return '';
+              const costDisplay =
+                m.pricingStatus === 'priced' && m.costPerMillion !== null
+                  ? `${formatUsd(m.costPerMillion)} / 1M tok`
+                  : m.pricingStatus === 'partial'
+                    ? t('usage_analytics.telemetry_perf_cost_partial_pricing')
+                    : t('usage_analytics.telemetry_perf_cost_unpriced');
+              const dotHtml = (color: string) =>
+                `<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${color};margin-right:6px"></span>`;
+              const rows = [
+                tooltipRowHtml(
+                  chartTheme,
+                  `${dotHtml(palette.cyan)}TTFT (P50)`,
+                  escapeHtml(formatDurationMs(m.ttftMs))
+                ),
+                tooltipRowHtml(
+                  chartTheme,
+                  `${dotHtml(palette.teal)}TPS (P50)`,
+                  escapeHtml(`${m.tps.toFixed(1)} ${tpsUnit}`)
+                ),
+                tooltipRowHtml(
+                  chartTheme,
+                  `${dotHtml(datum?.itemStyle?.borderColor || palette.slateMuted)}${escapeHtml(
+                    t('usage_analytics.telemetry_perf_cost_unit_label')
+                  )}`,
+                  escapeHtml(costDisplay)
+                ),
+                tooltipRowHtml(
+                  chartTheme,
+                  escapeHtml(t('usage_analytics.col_requests')),
+                  escapeHtml(formatCompactNumber(m.calls))
+                ),
+                tooltipRowHtml(
+                  chartTheme,
+                  `${m.failureRatePct >= 5 ? dotHtml(palette.red) : ''}${escapeHtml(
+                    t('usage_analytics.col_failure_rate')
+                  )}`,
+                  escapeHtml(`${m.failureRatePct.toFixed(1)}%`)
+                ),
+                tooltipRowHtml(
+                  chartTheme,
+                  escapeHtml(t('usage_analytics.telemetry_perf_cost_samples_label')),
+                  escapeHtml(
+                    `TTFT ${formatCompactNumber(m.ttftSamples)} · TPS ${formatCompactNumber(m.tpsSamples)}`
+                  )
+                ),
+              ].join('');
+              return tooltipHtml(chartTheme, rows, escapeHtml(m.label));
+            },
+          },
+          xAxis: {
+            type: 'value',
+            name: 'TTFT P50',
+            nameLocation: 'middle',
+            nameGap: 30,
+            nameTextStyle: { color: chartTheme.surface.axisLabel, fontSize: 11 },
+            axisLabel: {
+              color: chartTheme.surface.axisLabel,
+              fontSize: 11,
+              formatter: (val: number) => formatDurationMs(val),
+            },
+            axisLine: { lineStyle: { color: chartTheme.surface.axisLine } },
+            splitLine: { lineStyle: { color: chartTheme.surface.splitLine, type: 'dashed' } },
+          },
+          yAxis: {
+            type: 'value',
+            name: 'TPS P50 (tok/s)',
+            nameTextStyle: { color: chartTheme.surface.axisLabel, fontSize: 11 },
+            axisLabel: {
+              color: chartTheme.surface.axisLabel,
+              fontSize: 11,
+              formatter: (val: number) => `${val}`,
+            },
+            axisLine: { lineStyle: { color: chartTheme.surface.axisLine } },
+            splitLine: { lineStyle: { color: chartTheme.surface.splitLine, type: 'dashed' } },
+          },
+          series: [
+            {
+              type: 'scatter',
+              name: t('usage_analytics.telemetry_view_perf_cost'),
+              data: perfCostPoints,
+              emphasis: { scale: 1.15 },
+            },
+          ],
+        },
+      };
+    }
+
+    if (isMultiSeriesCompareActive && activeGroupedSeries.length > 0) {
+      const slots = expandBucketSlots(buckets, resolvedGranularity);
+      const labels = slots.map((slot) => formatLocalBucketLabel(slot.bucketMs, resolvedGranularity));
+      const compareColors = [
+        palette.blue,
+        palette.amber,
+        palette.violet,
+        palette.emerald,
+        palette.pink,
+      ];
+      const formatSeriesDisplayName = (entry: AnalyticsTelemetryGroupedSeries): string => {
+        if (entry.secondary_key) {
+          return `${entry.key} · ${entry.secondary_key}`;
+        }
+        if (groupedSeriesBy === 'credential') {
+          return resolveCredentialMetadata(entry.key, credentialDisplayContext).label;
+        }
+        return entry.key;
+      };
+      const seriesLookups = activeGroupedSeries.map((entry) => {
+        const byBucket = new Map<number, AnalyticsTelemetrySeriesPoint>();
+        for (const pt of entry.points) {
+          byBucket.set(pt.bucket_ms, pt);
+        }
+        return {
+          name: formatSeriesDisplayName(entry),
+          byBucket,
+        };
+      });
+
+      const lineSeries: LineSeriesOption[] = seriesLookups.map((item, sIdx) => {
+        const color = compareColors[sIdx % compareColors.length];
+        const values = slots.map((slot) => {
+          const pt = item.byBucket.get(slot.bucketMs);
+          return readSeriesPointMetric(pt, compareMetric, compareStat).value;
+        });
+        const hasIsolated = values.some(
+          (val, idx) =>
+            val !== null &&
+            (idx === 0 || values[idx - 1] === null) &&
+            (idx === values.length - 1 || values[idx + 1] === null)
+        );
+        return {
+          name: item.name,
+          type: 'line',
+          smooth: 0.2,
+          smoothMonotone: 'x',
+          connectNulls: false,
+          showSymbol: hasIsolated,
+          symbolSize: 6,
+          lineStyle: { width: 2.2, color },
+          itemStyle: { color },
+          data: values,
+        };
+      });
+
+      return {
+        clippedOutliersCount: 0,
+        option: {
+          animation: false,
+          color: compareColors,
+          legend: {
+            top: 4,
+            left: 8,
+            type: 'scroll',
+            textStyle: { color: chartTheme.surface.axisLabel, fontSize: 11 },
+          },
+          grid: { left: 58, right: 20, top: 40, bottom: 32 },
+          tooltip: {
+            ...getTooltipOption(chartTheme),
+            trigger: 'axis',
+            formatter: (raw: unknown) => {
+              const items = Array.isArray(raw) ? raw : [raw];
+              const first = readAxisDatum(items[0]);
+              const slotIdx = first.dataIndex ?? -1;
+              const slot = slotIdx >= 0 ? slots[slotIdx] : undefined;
+              const heading = first.axisValueLabel || '';
+              const rows = seriesLookups
+                .map((lookup, idx) => {
+                  const pt = slot ? lookup.byBucket.get(slot.bucketMs) : undefined;
+                  const stats = readSeriesPointMetric(pt, compareMetric, compareStat);
+                  const color = compareColors[idx % compareColors.length];
+                  const dot = `<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${color};margin-right:6px"></span>`;
+                  if (stats.value === null) {
+                    return tooltipRowHtml(
+                      chartTheme,
+                      `${dot}${escapeHtml(lookup.name)}`,
+                      escapeHtml(UNAVAILABLE_COST_DISPLAY)
+                    );
+                  }
+                  const formatted =
+                    compareMetric === 'tps'
+                      ? `${stats.value.toFixed(1)} tok/s`
+                      : formatDurationMs(stats.value);
+                  const flags: string[] = [`n=${formatCompactNumber(stats.samples)}`];
+                  if (stats.sampled) flags.push(t('usage_analytics.telemetry_sampled_short'));
+                  if (stats.samples > 0 && stats.samples < LOW_SAMPLE_THRESHOLD) {
+                    flags.push(t('usage_analytics.telemetry_low_sample_short'));
+                  }
+                  return tooltipRowHtml(
+                    chartTheme,
+                    `${dot}${escapeHtml(lookup.name)}`,
+                    escapeHtml(`${formatted} (${flags.join(' · ')})`)
+                  );
+                })
+                .join('');
+              return tooltipHtml(chartTheme, rows, escapeHtml(heading));
+            },
+          },
+          xAxis: {
+            type: 'category',
+            data: labels,
+            axisLabel: { color: chartTheme.surface.axisLabel, fontSize: 11 },
+            axisLine: { lineStyle: { color: chartTheme.surface.axisLine } },
+          },
+          yAxis: {
+            type: 'value',
+            axisLabel: {
+              color: chartTheme.surface.axisLabel,
+              fontSize: 11,
+              formatter: (val: number) =>
+                compareMetric === 'tps' ? `${val}` : formatDurationMs(val),
+            },
+            axisLine: { lineStyle: { color: chartTheme.surface.axisLine } },
+            splitLine: { lineStyle: { color: chartTheme.surface.splitLine, type: 'dashed' } },
+          },
+          series: lineSeries,
+        },
+      };
+    }
+
     if (panelMode === 'scatter') {
       const validPoints = scatter.filter(
         (point) =>
@@ -1232,12 +1804,24 @@ export function PerformanceChart({
   }, [
     buckets,
     chartTheme,
+    compareMetric,
+    compareStat,
+    credentialDisplayContext,
+    activeGroupedSeries,
+    groupedSeriesBy,
+    isMultiSeriesCompareActive,
+    palette.amber,
     palette.blue,
-    palette.red,
     palette.cyan,
+    palette.emerald,
+    palette.pink,
+    palette.red,
     palette.slate,
+    palette.slateMuted,
     palette.teal,
+    palette.violet,
     panelMode,
+    perfCostPoints,
     resolvedGranularity,
     scatter,
     scatterScale,
@@ -1248,6 +1832,11 @@ export function PerformanceChart({
   ]);
 
   const handlePanelModeChange = (nextMode: ChartPanelMode) => {
+    if (nextMode === 'perf_cost') {
+      setPerfCostMode(true);
+      return;
+    }
+    setPerfCostMode(false);
     if (nextMode === 'scatter') {
       onViewChange('scatter');
       return;
@@ -1273,7 +1862,7 @@ export function PerformanceChart({
             roleMode="group"
             idBase="perf-view"
           />
-          {panelMode === 'timeline' ? (
+          {panelMode === 'timeline' || panelMode === 'perf_cost' ? (
             <SegmentedTabs
               items={tpsModeTabs}
               activeTab={tpsMode}
@@ -1313,6 +1902,118 @@ export function PerformanceChart({
         </div>
       </div>
 
+      {panelMode === 'timeline' && (hasGroupedSeries || showSeriesCapNotice) ? (
+        <div className={panelStyles.compareToolbarRow} data-testid="perf-compare-toolbar">
+          {hasGroupedSeries ? (
+            <div className={panelStyles.compareToolbarGroup}>
+              <SegmentedTabs
+                items={compareViewTabs}
+                activeTab={showOverviewWithCompare ? 'overview' : 'compare'}
+                ariaLabel={t('usage_analytics.telemetry_compare_toolbar_label')}
+                onChange={(next) => setShowOverviewWithCompare(next === 'overview')}
+                size="sm"
+                variant="joined"
+                responsiveFullWidth={false}
+                roleMode="group"
+                idBase="perf-compare-mode"
+              />
+              {isMultiSeriesCompareActive ? (
+                <>
+                  <SegmentedTabs
+                    items={compareMetricTabs}
+                    activeTab={compareMetric}
+                    ariaLabel={t('usage_analytics.telemetry_compare_metric_label')}
+                    onChange={setCompareMetric}
+                    size="sm"
+                    variant="joined"
+                    responsiveFullWidth={false}
+                    roleMode="group"
+                    idBase="perf-compare-metric"
+                  />
+                  <SegmentedTabs
+                    items={compareStatTabs}
+                    activeTab={compareStat}
+                    ariaLabel={t('usage_analytics.telemetry_compare_stat_label')}
+                    onChange={setCompareStat}
+                    size="sm"
+                    variant="joined"
+                    responsiveFullWidth={false}
+                    roleMode="group"
+                    idBase="perf-compare-stat"
+                  />
+                </>
+              ) : null}
+            </div>
+          ) : (
+            <span
+              className={panelStyles.compareSeriesHint}
+              data-testid="perf-compare-unavailable-notice"
+            >
+              {t('usage_analytics.telemetry_compare_bucket_cap_hint')}
+            </span>
+          )}
+          {onClearCompareSeries ? (
+            <button
+              type="button"
+              className={panelStyles.matrixCompareClearBtn}
+              data-testid="perf-compare-clear-btn"
+              onClick={onClearCompareSeries}
+            >
+              {t('usage_analytics.telemetry_compare_clear')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {panelMode === 'perf_cost' && !isEmpty ? (
+        <div className={panelStyles.perfCostLegendRow} data-testid="perf-cost-legend">
+          <span>{t('usage_analytics.telemetry_perf_cost_hint')}</span>
+          <span className={panelStyles.perfCostLegendScale}>
+            <span className={panelStyles.perfCostLegendItem}>
+              <i
+                className={panelStyles.perfCostSwatch}
+                style={{
+                  background: hexToRgba(palette.teal, resolvedTheme === 'dark' ? 0.36 : 0.24),
+                  borderColor: palette.teal,
+                }}
+              />
+              {t('usage_analytics.telemetry_perf_cost_low')}
+            </span>
+            <span className={panelStyles.perfCostLegendItem}>
+              <i
+                className={panelStyles.perfCostSwatch}
+                style={{
+                  background: hexToRgba(palette.blue, resolvedTheme === 'dark' ? 0.36 : 0.24),
+                  borderColor: palette.blue,
+                }}
+              />
+              {t('usage_analytics.telemetry_perf_cost_mid')}
+            </span>
+            <span className={panelStyles.perfCostLegendItem}>
+              <i
+                className={panelStyles.perfCostSwatch}
+                style={{
+                  background: hexToRgba(palette.amber, resolvedTheme === 'dark' ? 0.36 : 0.24),
+                  borderColor: palette.amber,
+                }}
+              />
+              {t('usage_analytics.telemetry_perf_cost_high')}
+            </span>
+            <span className={panelStyles.perfCostLegendItem}>
+              <i
+                className={[panelStyles.perfCostSwatch, panelStyles.perfCostSwatchUnpriced].join(
+                  ' '
+                )}
+                style={{
+                  background: hexToRgba(palette.slateMuted, resolvedTheme === 'dark' ? 0.2 : 0.14),
+                  borderColor: palette.slateMuted,
+                }}
+              />
+              {t('usage_analytics.telemetry_perf_cost_unpriced')}
+            </span>
+          </span>
+        </div>
+      ) : null}
       {anomalySummary ? (
         <div className={panelStyles.trendSummaryBar} data-testid="telemetry-trend-summary">
           <span
@@ -1333,13 +2034,23 @@ export function PerformanceChart({
           variant="canvas"
           title={loading ? t('common.loading') : t('usage_analytics.telemetry_chart_empty_title')}
           description={
-            loading ? '' : t('usage_analytics.telemetry_chart_empty_description')
+            loading
+              ? ''
+              : panelMode === 'perf_cost'
+                ? t('usage_analytics.telemetry_perf_cost_empty_description')
+                : t('usage_analytics.telemetry_chart_empty_description')
           }
         />
       ) : (
         <div
           className={panelStyles.dualTrackChartWrap}
-          data-testid={`performance-chart-${view}`}
+          data-testid={
+            panelMode === 'perf_cost'
+              ? 'performance-chart-perf-cost'
+              : isMultiSeriesCompareActive
+                ? 'performance-chart-compare'
+                : `performance-chart-${view}`
+          }
         >
           <EChartsView
             option={option}

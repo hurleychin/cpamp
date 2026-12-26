@@ -878,6 +878,11 @@ func TestHandleAnalyticsTelemetryContractAndHardening(t *testing.T) {
 		{name: "week granularity rejected", body: fmt.Sprintf(`{"from_ms":%d,"to_ms":%d,"granularity":"week"}`, hourStart, hourStart+time.Hour.Milliseconds())},
 		{name: "invalid tps_mode", body: fmt.Sprintf(`{"from_ms":%d,"to_ms":%d,"tps_mode":"raw"}`, hourStart, hourStart+time.Hour.Milliseconds())},
 		{name: "invalid dimension", body: fmt.Sprintf(`{"from_ms":%d,"to_ms":%d,"dimension":"api_key"}`, hourStart, hourStart+time.Hour.Milliseconds())},
+		{name: "invalid series mode", body: fmt.Sprintf(`{"from_ms":%d,"to_ms":%d,"series_by":"other"}`, hourStart, hourStart+time.Hour.Milliseconds())},
+		{name: "series mode missing", body: fmt.Sprintf(`{"from_ms":%d,"to_ms":%d,"series_keys":[{"key":"a"}]}`, hourStart, hourStart+time.Hour.Milliseconds())},
+		{name: "empty series key", body: fmt.Sprintf(`{"from_ms":%d,"to_ms":%d,"series_by":"model","series_keys":[{"key":" "}]}`, hourStart, hourStart+time.Hour.Milliseconds())},
+		{name: "missing secondary key", body: fmt.Sprintf(`{"from_ms":%d,"to_ms":%d,"series_by":"model_provider","series_keys":[{"key":"a"}]}`, hourStart, hourStart+time.Hour.Milliseconds())},
+		{name: "too many series keys", body: fmt.Sprintf(`{"from_ms":%d,"to_ms":%d,"series_by":"model","series_keys":[{"key":"a"},{"key":"b"},{"key":"c"},{"key":"d"},{"key":"e"},{"key":"f"}]}`, hourStart, hourStart+time.Hour.Milliseconds())},
 		{name: "Local timezone rejected", body: fmt.Sprintf(`{"from_ms":%d,"to_ms":%d,"timezone":"Local"}`, hourStart, hourStart+time.Hour.Milliseconds())},
 		{name: "invalid timezone rejected", body: fmt.Sprintf(`{"from_ms":%d,"to_ms":%d,"timezone":"Invalid/Zone"}`, hourStart, hourStart+time.Hour.Milliseconds())},
 	} {
@@ -977,5 +982,18 @@ func TestWriteAnalyticsQueryLimitError(t *testing.T) {
 	writeAnalyticsQueryError(rec, fmt.Errorf("internal detail: %w", monitoringsvc.ErrAnalyticsQueryLimitExceeded))
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "narrow the time range or filters") || strings.Contains(rec.Body.String(), "internal detail") {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandleAnalyticsTelemetryRejectsSecondaryKeyForNonPairSeriesBy(t *testing.T) {
+	hourStart := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC).UnixMilli()
+	body := fmt.Sprintf(
+		`{"from_ms":%d,"to_ms":%d,"series_by":"model","series_keys":[{"key":"gpt-5","secondary_key":"openai"}]}`,
+		hourStart,
+		hourStart+time.Hour.Milliseconds(),
+	)
+	rec := executeAuthorizedMonitoringRequest(t, "/v0/management/monitoring/analytics/telemetry", body)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
 	}
 }

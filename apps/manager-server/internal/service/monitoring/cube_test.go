@@ -1396,3 +1396,113 @@ func TestAnalyticsCubeSourceAndGroupLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestCubeComparisonEntityConservationAndOverflow(t *testing.T) {
+	for _, unavailable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unavailable=%v", unavailable), func(t *testing.T) {
+			rows := make([]cubeSourceEvaluatedRow, 205)
+			for i := range rows {
+				rows[i] = cubeSourceEvaluatedRow{row: usagecube.Row{BucketMS: cubeHourMS, AnalyticsModel: fmt.Sprintf("model-%03d", i), Provider: "provider", APIKeyHash: "hash", AuthFileSnapshot: "file", Calls: 1, TotalTokens: 10}, pricedCalls: 1, costUSD: float64(i)}
+			}
+			_, totals, entities, err := summarizeCubeForGranularity(context.Background(), rows, cubeGranularityHour, time.UTC, maxCubeRows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finalizeCubeComparisonEntities(entities, unavailable)
+			for name, group := range map[string]AnalyticsCubeComparisonEntityGroup{"models": entities.Models, "providers": entities.Providers, "api_keys": entities.APIKeys, "credentials": entities.Credentials} {
+				var sum AnalyticsCubeComparisonEntityTotals
+				for _, row := range group.Items {
+					sum.Calls += row.Calls
+					sum.PricedCalls += row.PricedCalls
+					sum.TotalTokens += row.TotalTokens
+					sum.CostUSD += row.CostUSD
+				}
+				if group.Overflow != nil {
+					sum.Calls += group.Overflow.Calls
+					sum.PricedCalls += group.Overflow.PricedCalls
+					sum.TotalTokens += group.Overflow.TotalTokens
+					sum.CostUSD += group.Overflow.CostUSD
+				}
+				cost := totals.costUSD
+				if unavailable {
+					cost = 0
+				}
+				if sum.Calls != totals.calls || sum.PricedCalls != totals.pricedCalls || sum.TotalTokens != totals.totalTokens || sum.CostUSD != cost {
+					t.Fatalf("%s totals=%+v expected=%+v cost=%v", name, sum, totals, cost)
+				}
+			}
+			if len(entities.Models.Items) != 200 || entities.Models.Overflow == nil || entities.Models.Overflow.Calls != 5 {
+				t.Fatalf("models=%+v", entities.Models)
+			}
+			first := "model-204"
+			if unavailable {
+				first = "model-000"
+			}
+			if entities.Models.Items[0].Key != first {
+				t.Fatalf("first=%q want %q", entities.Models.Items[0].Key, first)
+			}
+		})
+	}
+}
+
+func TestAnalyticsCubeComparisonEntitiesWindowAndDimensions(t *testing.T) {
+	ctx := context.Background()
+	db := newMonitoringTestStore(t)
+	start := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC).UnixMilli()
+	var events []usage.Event
+	for _, tc := range []struct {
+		model             string
+		previous, current int
+	}{
+		{"exited", 1, 0}, {"increased", 1, 2}, {"decreased", 2, 1}, {"new", 0, 1},
+	} {
+		for i := range tc.previous + tc.current {
+			ts := start + 1000 + int64(i)
+			if i >= tc.previous {
+				ts += cubeHourMS
+			}
+			ev := monitoringEvent(fmt.Sprintf("entity-%s-%d", tc.model, i), ts, tc.model, "index", "source", false, 10, 5, 0, 0, 15, nil)
+			ev.Provider, ev.AuthProviderSnapshot, ev.AuthFileSnapshot = "openai", "openai", "credential.json"
+			events = append(events, ev)
+		}
+	}
+	if _, err := db.UsageEvents.InsertBatch(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(db, false)
+	for _, source := range []string{cubeSourceRaw, cubeSourceCube} {
+		t.Run(source, func(t *testing.T) {
+			if source == cubeSourceCube {
+				catchUpMonitoringCube(t, ctx, db, start+2*cubeHourMS)
+			}
+			resp, err := svc.AnalyticsCube(ctx, AnalyticsCubeRequest{FromMS: start + cubeHourMS, ToMS: start + 2*cubeHourMS, Granularity: "hour"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Source != source || resp.Comparison == nil || resp.Comparison.Entities == nil {
+				t.Fatalf("response = %+v", resp)
+			}
+			entities := resp.Comparison.Entities
+			previous := make(map[string]int64)
+			for _, row := range entities.Models.Items {
+				previous[row.Key] = row.Calls
+			}
+			if previous["exited"] != 1 || previous["increased"] != 1 || previous["decreased"] != 2 || previous["new"] != 0 {
+				t.Fatalf("previous models = %+v", previous)
+			}
+			if len(entities.Credentials.Items) != 1 || entities.Credentials.Items[0].Key != "credential.json" || len(resp.Dims.Credentials) != 1 || resp.Dims.Credentials[0] != entities.Credentials.Items[0].Key {
+				t.Fatalf("credential keys current=%+v previous=%+v", resp.Dims.Credentials, entities.Credentials)
+			}
+			if len(entities.APIKeys.Items) != 1 || len(resp.Dims.APIKeys) != 1 || entities.APIKeys.Items[0].Key != resp.Dims.APIKeys[0] {
+				t.Fatalf("api key dimensions current=%+v previous=%+v", resp.Dims.APIKeys, entities.APIKeys)
+			}
+		})
+	}
+	resp, err := svc.AnalyticsCube(ctx, AnalyticsCubeRequest{FromMS: 1, ToMS: cubeHourMS + 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Comparison == nil || resp.Comparison.Entities != nil {
+		t.Fatalf("unavailable comparison = %+v", resp.Comparison)
+	}
+}

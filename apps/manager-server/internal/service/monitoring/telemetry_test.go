@@ -1531,3 +1531,139 @@ func TestAnalyticsTelemetrySeparateReasoningParityWithCubeOnAliasContext(t *test
 		t.Fatalf("cube stream = (out=%.0f, decode_ms=%.0f), want (200, 4000)", sumCube[22], sumCube[23])
 	}
 }
+
+func TestAnalyticsTelemetryGroupedSeries(t *testing.T) {
+	ctx := context.Background()
+	db := newMonitoringTestStore(t)
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC).UnixMilli()
+	events := make([]usage.Event, 0, 4)
+	for i := range 3 {
+		ev := monitoringEvent(fmt.Sprintf("series-%d", i), base+int64(i+1)*1000, "model-a", "index-a", "source", i == 1, 10, 20, 0, 0, 30, new(int64(1000+i*1000)))
+		ev.Provider, ev.AuthProviderSnapshot, ev.AuthFileSnapshot = "openai", "openai", "a.json"
+		ev.TTFTMS, ev.Stream = new(int64(100+i*100)), new(true)
+		events = append(events, ev)
+	}
+	ev := monitoringEvent("series-other", base+cubeHourMS+1000, "model-b", "index-b", "source", false, 10, 20, 0, 0, 30, new(int64(1000)))
+	ev.Provider, ev.AuthProviderSnapshot, ev.AuthFileSnapshot = "gemini", "gemini", "b.json"
+	events = append(events, ev)
+	if _, err := db.UsageEvents.InsertBatch(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(db, false)
+	for _, tc := range []struct {
+		by      string
+		key     AnalyticsTelemetrySeriesKey
+		filters Filters
+	}{
+		{TelemetrySeriesByModel, AnalyticsTelemetrySeriesKey{Key: "model-a"}, Filters{Models: []string{"model-a"}}},
+		{TelemetrySeriesByModelProvider, AnalyticsTelemetrySeriesKey{Key: "model-a", SecondaryKey: "openai"}, Filters{Models: []string{"model-a"}, Providers: []string{"openai"}}},
+		{TelemetrySeriesByProvider, AnalyticsTelemetrySeriesKey{Key: "openai"}, Filters{Providers: []string{"openai"}}},
+		{TelemetrySeriesByCredential, AnalyticsTelemetrySeriesKey{Key: "a.json"}, Filters{CredentialIDs: []string{"a.json"}}},
+	} {
+		t.Run(tc.by, func(t *testing.T) {
+			req := AnalyticsTelemetryRequest{FromMS: base, ToMS: base + 2*cubeHourMS, SeriesBy: tc.by, SeriesKeys: []AnalyticsTelemetrySeriesKey{tc.key, tc.key}}
+			got, err := svc.AnalyticsTelemetry(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Series) != 1 || len(got.Series[0].Points) != 2 {
+				t.Fatalf("series = %+v", got.Series)
+			}
+			p := got.Series[0].Points[0]
+			if p.Calls != 3 || p.FailedCalls != 1 || p.LatencySamples != 3 || p.TTFTSamples != 3 || p.TPSSamples != 3 {
+				t.Fatalf("point = %+v", p)
+			}
+			req.SeriesBy, req.SeriesKeys, req.Filters = "", nil, tc.filters
+			filtered, err := svc.AnalyticsTelemetry(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(filtered.Buckets) != 1 {
+				t.Fatalf("filtered buckets = %+v", filtered.Buckets)
+			}
+			b := filtered.Buckets[0]
+			if !reflect.DeepEqual(p.LatencyP50MS, b.LatencyP50MS) || !reflect.DeepEqual(p.LatencyP95MS, b.LatencyP95MS) || !reflect.DeepEqual(p.TTFTP50MS, b.TTFTP50MS) || !reflect.DeepEqual(p.TTFTP95MS, b.TTFTP95MS) || !reflect.DeepEqual(p.TPSP50, b.TPSP50) || !reflect.DeepEqual(p.TPSP95, b.TPSP95) {
+				t.Fatalf("point = %+v, filtered bucket = %+v", p, b)
+			}
+			empty := got.Series[0].Points[1]
+			if empty.Calls != 0 || empty.LatencySamples != 0 || empty.LatencySampled || empty.LatencyP50MS != nil || empty.TTFTAvgMS != nil || empty.TPSP95 != nil {
+				t.Fatalf("empty point = %+v", empty)
+			}
+		})
+	}
+}
+
+func TestNormalizeTelemetrySeriesValidation(t *testing.T) {
+	for _, tc := range []struct {
+		by   string
+		keys []AnalyticsTelemetrySeriesKey
+	}{
+		{"bad", nil},
+		{"", []AnalyticsTelemetrySeriesKey{{Key: "a"}}},
+		{"model", []AnalyticsTelemetrySeriesKey{{Key: " "}}},
+		{"model_provider", []AnalyticsTelemetrySeriesKey{{Key: "a"}}},
+		{"model", []AnalyticsTelemetrySeriesKey{{Key: "a", SecondaryKey: "openai"}}},
+		{"provider", []AnalyticsTelemetrySeriesKey{{Key: "openai", SecondaryKey: "extra"}}},
+		{"credential", []AnalyticsTelemetrySeriesKey{{Key: "a.json", SecondaryKey: "extra"}}},
+		{"model", make([]AnalyticsTelemetrySeriesKey, 6)},
+	} {
+		if _, _, err := NormalizeTelemetrySeries(tc.by, tc.keys); err == nil {
+			t.Fatalf("expected error for %+v", tc)
+		}
+	}
+	_, keys, err := NormalizeTelemetrySeries(" model ", []AnalyticsTelemetrySeriesKey{{Key: " a "}, {Key: "a"}, {Key: "b"}})
+	if err != nil || !reflect.DeepEqual(keys, []AnalyticsTelemetrySeriesKey{{Key: "a"}, {Key: "b"}}) {
+		t.Fatalf("keys=%+v err=%v", keys, err)
+	}
+}
+
+func TestAnalyticsTelemetryGroupedSeriesBucketCapPreservesBaseResponse(t *testing.T) {
+	ctx := context.Background()
+	db := newMonitoringTestStore(t)
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	const bucketCount = 745
+	events := make([]usage.Event, 0, bucketCount)
+	for i := range bucketCount {
+		ev := monitoringEvent(
+			fmt.Sprintf("cap-%d", i),
+			base+int64(i)*cubeHourMS+1000,
+			fmt.Sprintf("model-%d", i%5),
+			"index-a",
+			"source",
+			false,
+			10, 20, 0, 0, 30,
+			new(int64(1000)),
+		)
+		ev.Provider = "openai"
+		events = append(events, ev)
+	}
+	if _, err := db.UsageEvents.InsertBatch(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(db, false)
+	resp, err := svc.AnalyticsTelemetry(ctx, AnalyticsTelemetryRequest{
+		FromMS:      base,
+		ToMS:        base + int64(bucketCount)*cubeHourMS,
+		Granularity: "hour",
+		SeriesBy:    TelemetrySeriesByModel,
+		SeriesKeys: []AnalyticsTelemetrySeriesKey{
+			{Key: "model-0"},
+			{Key: "model-1"},
+			{Key: "model-2"},
+			{Key: "model-3"},
+			{Key: "model-4"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AnalyticsTelemetry failed on bucket cap: %v", err)
+	}
+	if len(resp.Buckets) != bucketCount {
+		t.Fatalf("buckets = %d, want %d", len(resp.Buckets), bucketCount)
+	}
+	if len(resp.Series) != 0 {
+		t.Fatalf("series = %d, want 0 when bucket cap exceeded", len(resp.Series))
+	}
+	if resp.SeriesUnavailableReason != "bucket_cap_exceeded" {
+		t.Fatalf("series_unavailable_reason = %q, want bucket_cap_exceeded", resp.SeriesUnavailableReason)
+	}
+}

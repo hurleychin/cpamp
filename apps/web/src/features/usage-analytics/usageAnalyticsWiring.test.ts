@@ -9,6 +9,7 @@ import { buildCanonicalNavModel, type NavSidebarIconSet } from '@/components/lay
 import routesSource from '@/router/MainRoutes.tsx?raw';
 import pageSource from './UsageAnalyticsPage.tsx?raw';
 import chartThemeSource from './charts/chartTheme.ts?raw';
+import costAttributionWaterfallSource from './charts/CostAttributionWaterfall.tsx?raw';
 import cubeTrendChartSource from './charts/CubeTrendChart.tsx?raw';
 import performanceChartSource from './charts/PerformanceChart.tsx?raw';
 import sankeyFlowChartSource from './charts/SankeyFlowChart.tsx?raw';
@@ -32,6 +33,7 @@ import substitutionPairsPanelSource from './components/SubstitutionPairsPanel.ts
 import tokenAnatomyStripSource from './components/TokenAnatomyStrip.tsx?raw';
 import usageHookSource from './hooks/useUsageAnalytics.ts?raw';
 import usageMetaHookSource from './hooks/useUsageAnalyticsMeta.ts?raw';
+import costAttributionModelSource from './model/costAttribution.ts?raw';
 const usageAnalyticsPageImport = `import { UsageAnalyticsPage } from '${[
   '@',
   'pages',
@@ -142,6 +144,7 @@ describe('usage analytics app wiring', () => {
     expect(performanceChartSource).toContain('escapeHtml(');
     expect(stabilityLanesPanelSource).toContain('escapeHtml(');
     expect(usageHeatmapChartSource).toContain('escapeHtml(');
+    expect(costAttributionWaterfallSource).toContain('escapeHtml(');
   });
   it('renders SankeyFlowChart as pure SVG without importing echarts', () => {
     expect(sankeyFlowChartSource).not.toContain('echarts');
@@ -157,6 +160,8 @@ describe('usage analytics app wiring', () => {
       insightsTabSource,
       performanceTabSource,
       performanceChartSource,
+      costAttributionWaterfallSource,
+      costAttributionModelSource,
       modelProviderMatrixPanelSource,
       moversPanelSource,
       stabilityLanesPanelSource,
@@ -182,6 +187,9 @@ describe('usage analytics app wiring', () => {
     expect(enKeys).toContain('tab_performance');
     expect(enKeys).toContain('tab_stability');
     expect(enKeys).toContain('tab_rhythm');
+    expect(enKeys).toContain('cost_attribution_title');
+    expect(enKeys).toContain('telemetry_view_perf_cost');
+    expect(enKeys).toContain('telemetry_compare_tab_multi');
     expect(enKeys).toContain('heatmap_view_monitoring_details');
     expect(enKeys).toContain('heatmap_before_first_stored');
     expect(enKeys).toContain('client_category');
