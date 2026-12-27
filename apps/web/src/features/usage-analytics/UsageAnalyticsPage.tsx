@@ -5,6 +5,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { IconInfo, IconShield, IconTriangleAlert } from '@/components/ui/icons';
 import { UsageCoverageWarning } from '@/components/usage/UsageCoverageWarning';
 import { useHeaderRefresh } from '@/hooks/useHeaderRefresh';
+import { useRequestMonitoringAvailability } from '@/hooks/useRequestMonitoringAvailability';
 import { downloadBlob } from '@/utils/download';
 import { AnalyticsFilterToolbar } from './components/AnalyticsFilterToolbar';
 import { EfficiencyTab, type EfficiencyDimension } from './components/EfficiencyTab';
@@ -14,13 +15,19 @@ import { InsightsTab } from './components/InsightsTab';
 import { MonitoringPausedNotice } from './components/MonitoringPausedNotice';
 import { PerformanceTab } from './components/PerformanceTab';
 import { StabilityTab } from './components/StabilityTab';
+import {
+  QuotaHistoryDrawer,
+  resolveQuotaHistoryTargetForCubeRow,
+  type QuotaHistoryTargetContext,
+} from '@/features/quota-history';
 import { useUsageAnalytics } from './hooks/useUsageAnalytics';
 import { buildUsageAnalyticsCsvExport } from './model/csvExport';
+import type { CubeEntityRow } from './model/cubePivot';
 import { PricingUnavailableContext } from './model/displayHelpers';
 import styles from './UsageAnalyticsPage.module.scss';
-
 function UsageAnalyticsPageInner() {
   const { t, i18n } = useTranslation();
+  const monitoringAvailability = useRequestMonitoringAvailability();
   const usage = useUsageAnalytics({
     language: i18n.language,
     totalLabel: t('usage_analytics.group_by_total'),
@@ -53,10 +60,42 @@ function UsageAnalyticsPageInner() {
     scopeKey: string;
     selection: DrawerSelection | null;
   }>({ scopeKey: drawerScopeKey, selection: null });
+  const quotaHistoryReady =
+    monitoringAvailability.available && Boolean(monitoringAvailability.serviceBase?.trim());
+  const quotaHistoryScopeKey = `${usage.analyticsSecurityScopeKey ?? ''}|${
+    quotaHistoryReady ? monitoringAvailability.serviceBase : ''
+  }`;
+  const [quotaHistoryState, setQuotaHistoryState] = useState<{
+    scopeKey: string;
+    target: QuotaHistoryTargetContext | null;
+  }>({ scopeKey: quotaHistoryScopeKey, target: null });
   if (drawerState.scopeKey !== drawerScopeKey) {
     setDrawerState({ scopeKey: drawerScopeKey, selection: null });
   }
+  if (quotaHistoryState.scopeKey !== quotaHistoryScopeKey) {
+    setQuotaHistoryState({ scopeKey: quotaHistoryScopeKey, target: null });
+  }
   const activeSelection = drawerState.scopeKey === drawerScopeKey ? drawerState.selection : null;
+  const activeQuotaHistoryTarget =
+    quotaHistoryReady && quotaHistoryState.scopeKey === quotaHistoryScopeKey
+      ? quotaHistoryState.target
+      : null;
+
+  const handleOpenCredentialQuotaHistory = useCallback(
+    (row: CubeEntityRow) => {
+      if (!quotaHistoryReady) return;
+      const resolvedTarget = resolveQuotaHistoryTargetForCubeRow(
+        row,
+        usage.credentialDisplayContext
+      );
+      if (!resolvedTarget) return;
+      setQuotaHistoryState({
+        scopeKey: quotaHistoryScopeKey,
+        target: resolvedTarget,
+      });
+    },
+    [quotaHistoryReady, quotaHistoryScopeKey, usage.credentialDisplayContext]
+  );
   const inspectedEntity = useMemo<EntityDrawerTarget | null>(() => {
     if (!activeSelection) return null;
     if (activeSelection.kind === 'client') {
@@ -311,9 +350,11 @@ function UsageAnalyticsPageInner() {
                 includePartial={efficiencyIncludePartial}
                 onIncludePartialChange={setEfficiencyIncludePartial}
                 onInspectEntity={setInspectedEntity}
+                onInspectQuotaHistory={
+                  quotaHistoryReady ? handleOpenCredentialQuotaHistory : undefined
+                }
               />
             ) : null}
-
             {usage.activeTab === 'performance' ? (
               <PerformanceTab
                 usage={usage}
@@ -341,6 +382,14 @@ function UsageAnalyticsPageInner() {
           credentialDisplayContext={usage.credentialDisplayContext}
           pricingUnavailable={pricingUnavailable}
           onNarrowFilter={handleNarrowFromDrawer}
+          quotaHistoryApiBase={monitoringAvailability.serviceBase}
+          quotaHistoryReady={quotaHistoryReady}
+        />
+        <QuotaHistoryDrawer
+          target={activeQuotaHistoryTarget}
+          apiBaseOverride={monitoringAvailability.serviceBase}
+          connectionReady={quotaHistoryReady}
+          onClose={() => setQuotaHistoryState({ scopeKey: quotaHistoryScopeKey, target: null })}
         />
       </div>
     </PricingUnavailableContext.Provider>

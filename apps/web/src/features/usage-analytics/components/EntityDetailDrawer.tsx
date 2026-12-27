@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -16,11 +16,16 @@ import { Button } from '@/components/ui/Button';
 import { Drawer } from '@/components/ui/Drawer';
 import {
   IconBot,
+  IconChevronLeft,
   IconKey,
   IconModelCluster,
   IconSatellite,
   IconShieldCheck,
 } from '@/components/ui/icons';
+import {
+  QuotaHistoryPanel,
+  resolveQuotaHistoryTargetForCubeRow,
+} from '@/features/quota-history';
 import type {
   AnalyticsClientCategoryRow,
   AnalyticsClientsResponse,
@@ -64,6 +69,9 @@ export interface EntityDetailDrawerProps {
   credentialDisplayContext?: UsageCredentialDisplayContext;
   pricingUnavailable: boolean;
   onNarrowFilter: (target: EntityDrawerTarget) => void;
+  onInspectQuotaHistory?: (row: CubeEntityRow) => void;
+  quotaHistoryApiBase?: string;
+  quotaHistoryReady?: boolean;
 }
 
 export function EntityDetailDrawer({
@@ -74,10 +82,84 @@ export function EntityDetailDrawer({
   credentialDisplayContext,
   pricingUnavailable,
   onNarrowFilter,
+  onInspectQuotaHistory,
+  quotaHistoryApiBase,
+  quotaHistoryReady = false,
 }: EntityDetailDrawerProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [anatomyScope, setAnatomyScope] = useState<UsageTokenAnatomyScope>('all');
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const savedOverviewScrollTopRef = useRef(0);
+
+  const targetIdentityKey = useMemo(() => {
+    if (!target) return '';
+    return target.kind === 'client' ? `client:${target.row.category}` : `cube:${target.row.id}`;
+  }, [target]);
+
+  const [subViewState, setSubViewState] = useState<{
+    targetKey: string;
+    view: 'overview' | 'quota_history';
+  }>({ targetKey: '', view: 'overview' });
+
+  const quotaHistoryTarget = useMemo(
+    () =>
+      target?.kind === 'cube'
+        ? resolveQuotaHistoryTargetForCubeRow(target.row, credentialDisplayContext)
+        : null,
+    [credentialDisplayContext, target]
+  );
+
+  const canUseInlineQuotaHistory = Boolean(quotaHistoryTarget && quotaHistoryReady);
+  const canOpenQuotaHistory = Boolean(
+    quotaHistoryTarget && (quotaHistoryReady || onInspectQuotaHistory)
+  );
+  const inQuotaSubView =
+    canUseInlineQuotaHistory &&
+    subViewState.targetKey === targetIdentityKey &&
+    subViewState.view === 'quota_history';
+
+  const handleEnterQuotaSubView = useCallback(() => {
+    if (!target || target.kind !== 'cube' || !quotaHistoryTarget) return;
+    if (canUseInlineQuotaHistory) {
+      savedOverviewScrollTopRef.current = bodyRef.current?.scrollTop ?? 0;
+      setSubViewState({ targetKey: targetIdentityKey, view: 'quota_history' });
+      if (bodyRef.current) {
+        bodyRef.current.scrollTop = 0;
+      }
+      return;
+    }
+    onInspectQuotaHistory?.(target.row);
+  }, [
+    canUseInlineQuotaHistory,
+    onInspectQuotaHistory,
+    quotaHistoryTarget,
+    target,
+    targetIdentityKey,
+  ]);
+
+  const handleReturnToOverview = useCallback(() => {
+    setSubViewState({ targetKey: targetIdentityKey, view: 'overview' });
+    requestAnimationFrame(() => {
+      if (bodyRef.current) {
+        bodyRef.current.scrollTop = savedOverviewScrollTopRef.current;
+      }
+    });
+  }, [targetIdentityKey]);
+
+  useEffect(() => {
+    if (!inQuotaSubView) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      handleReturnToOverview();
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [handleReturnToOverview, inQuotaSubView]);
 
   const drillFilters = useMemo<MonitoringDetailUrlFilters>(() => {
     const base: MonitoringDetailUrlFilters = applyCredentialDrillFilters(
@@ -215,6 +297,7 @@ export function EntityDetailDrawer({
     <Drawer
       open={Boolean(target)}
       onClose={onClose}
+      bodyRef={bodyRef}
       width={DRAWER_WIDTH.LG}
       title={
         target ? (
@@ -230,24 +313,39 @@ export function EntityDetailDrawer({
                 {(successRate * 100).toFixed(1)}% {t('usage_analytics.success_short')}
               </DrawerStatusPill>
             }
-            metaItems={[dimensionLabel]}
+            metaItems={[
+              inQuotaSubView ? t('quota_history.drawer_subtitle') : dimensionLabel,
+            ]}
             testId="entity-detail-drawer-header"
           />
         ) : undefined
       }
       footer={
-        target ? (
+        target && !inQuotaSubView ? (
           <DrawerActionFooter
             left={
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                data-testid="drawer-narrow-filter-btn"
-                onClick={() => onNarrowFilter(target)}
-              >
-                {t('usage_analytics.drawer_narrow_filter')}
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="drawer-narrow-filter-btn"
+                  onClick={() => onNarrowFilter(target)}
+                >
+                  {t('usage_analytics.drawer_narrow_filter')}
+                </Button>
+                {canOpenQuotaHistory ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="drawer-quota-history-btn"
+                    onClick={handleEnterQuotaSubView}
+                  >
+                    {t('quota_history.open_button_detail')}
+                  </Button>
+                ) : null}
+              </>
             }
             right={
               <Button
@@ -268,6 +366,32 @@ export function EntityDetailDrawer({
       {target ? (
         <DrawerBodyShell testId="entity-detail-drawer">
           <DrawerViewport>
+            {inQuotaSubView ? (
+              <div
+                className={styles.drawerSubView}
+                data-testid="entity-detail-quota-history-subview"
+              >
+                <div className={styles.drawerSubViewBar}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={handleReturnToOverview}
+                    data-testid="entity-detail-subview-back-btn"
+                  >
+                    <IconChevronLeft size={14} />
+                    {t('quota_history.back_to_entity_detail')}
+                  </Button>
+                </div>
+                <QuotaHistoryPanel
+                  target={quotaHistoryTarget}
+                  apiBaseOverride={quotaHistoryApiBase}
+                  connectionReady={quotaHistoryReady}
+                  onBeforeNavigate={onClose}
+                />
+              </div>
+            ) : (
+              <>
             <DrawerSectionCard title={t('usage_analytics.drawer_kpi_section')}>
               {target.kind === 'cube' ? (
                 <div className={styles.drawerKpiGrid} data-testid="drawer-kpi-grid">
@@ -493,6 +617,8 @@ export function EntityDetailDrawer({
                 </DrawerDefinitionList>
               </DrawerSectionCard>
             ) : null}
+              </>
+            )}
           </DrawerViewport>
         </DrawerBodyShell>
       ) : null}

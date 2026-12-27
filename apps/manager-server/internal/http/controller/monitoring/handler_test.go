@@ -997,3 +997,84 @@ func TestHandleAnalyticsTelemetryRejectsSecondaryKeyForNonPairSeriesBy(t *testin
 		t.Fatalf("status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
 	}
 }
+
+func TestHandleQuotaHistoryAuthValidationAndContract(t *testing.T) {
+	ctx := context.Background()
+	st := newHandlerTestStore(t)
+	const adminKey = "cpamp_test_quota_history_key"
+	credential, err := security.NewAdminCredential(adminKey, "test")
+	if err != nil {
+		t.Fatalf("create admin credential: %v", err)
+	}
+	if err := st.SaveAdminCredential(ctx, credential); err != nil {
+		t.Fatalf("save admin credential: %v", err)
+	}
+	handler := &Handler{App: &app.Context{
+		AdminAuthService:  adminauthsvc.New(config.Config{}, st),
+		MonitoringService: monitoringsvc.New(st),
+	}}
+	// 1. Unauthorized -> 401
+	unauthReq := httptest.NewRequest(http.MethodPost, "/v0/management/monitoring/quota-history", bytes.NewBufferString(`{"account":{"auth_file_snapshot":"a.json","auth_provider_snapshot":"codex"}}`))
+	unauthRec := httptest.NewRecorder()
+	handler.Handle(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status = %d, want 401", unauthRec.Code)
+	}
+
+	// 2. Method not allowed -> 405
+	getReq := httptest.NewRequest(http.MethodGet, "/v0/management/monitoring/quota-history", nil)
+	getReq.Header.Set("Authorization", "Bearer "+adminKey)
+	getRec := httptest.NewRecorder()
+	handler.Handle(getRec, getReq)
+	if getRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET status = %d, want 405", getRec.Code)
+	}
+
+	// 3. Invalid payloads -> 400
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "unknown field", body: `{"account":{"auth_file_snapshot":"a.json","auth_provider_snapshot":"codex"},"bogus":1}`},
+		{name: "missing identity", body: `{"provider":"codex","days":7}`},
+		{name: "days out of bounds", body: `{"account":{"auth_file_snapshot":"a.json","auth_provider_snapshot":"codex"},"days":365}`},
+		{name: "invalid range", body: `{"account":{"auth_file_snapshot":"a.json","auth_provider_snapshot":"codex"},"from_ms":200,"to_ms":100}`},
+		{name: "overlong explicit range 90d+1ms", body: `{"account":{"auth_file_snapshot":"a.json","auth_provider_snapshot":"codex"},"from_ms":1700000000000,"to_ms":1707776000001}`},
+		{name: "malformed cursor", body: `{"account":{"auth_file_snapshot":"a.json","auth_provider_snapshot":"codex"},"cursor":"not-valid-base64!!!"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v0/management/monitoring/quota-history", bytes.NewBufferString(tc.body))
+			req.Header.Set("Authorization", "Bearer "+adminKey)
+			rec := httptest.NewRecorder()
+			handler.Handle(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s status = %d, want 400 (body=%s)", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// 4. Valid request -> 200 with instance_observed_only disclaimer
+	okReq := httptest.NewRequest(http.MethodPost, "/v0/management/monitoring/quota-history", bytes.NewBufferString(`{"account":{"auth_file_snapshot":"a.json","auth_provider_snapshot":"codex"},"provider":"codex","days":30}`))
+	okReq.Header.Set("Authorization", "Bearer "+adminKey)
+	okRec := httptest.NewRecorder()
+	handler.Handle(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("valid status = %d, want 200 (body=%s)", okRec.Code, okRec.Body.String())
+	}
+
+	// 5. Exact 90-day explicit range -> 200 (matches "must not exceed 90 days" boundary)
+	edgeReq := httptest.NewRequest(http.MethodPost, "/v0/management/monitoring/quota-history", bytes.NewBufferString(`{"account":{"auth_file_snapshot":"a.json","auth_provider_snapshot":"codex"},"provider":"codex","from_ms":1700000000000,"to_ms":1707776000000}`))
+	edgeReq.Header.Set("Authorization", "Bearer "+adminKey)
+	edgeRec := httptest.NewRecorder()
+	handler.Handle(edgeRec, edgeReq)
+	if edgeRec.Code != http.StatusOK {
+		t.Fatalf("exact 90d status = %d, want 200 (body=%s)", edgeRec.Code, edgeRec.Body.String())
+	}
+	var resp monitoringsvc.QuotaHistoryResponse
+	if err := json.Unmarshal(okRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.ScopeDisclaimer != "instance_observed_only" {
+		t.Fatalf("scope_disclaimer = %q, want instance_observed_only", resp.ScopeDisclaimer)
+	}
+}

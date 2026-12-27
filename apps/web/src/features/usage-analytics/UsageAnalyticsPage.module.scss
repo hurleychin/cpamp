@@ -5127,3 +5127,18 @@
   }
 }
 
+.drawerSubView {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.drawerSubViewBar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-secondary);
+}
+

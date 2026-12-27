@@ -1231,6 +1231,199 @@ export interface MonitoringAccountWindowUsageResponse {
   items: MonitoringAccountWindowUsageItem[];
 }
 
+export interface MonitoringQuotaHistoryAccountTarget {
+  account_snapshot?: string;
+  auth_label_snapshot?: string;
+  auth_file_snapshot?: string;
+  auth_provider_snapshot?: string;
+  auth_account_id_snapshot?: string;
+  auth_project_id_snapshot?: string;
+  auth_index?: string;
+  source?: string;
+}
+
+export interface MonitoringQuotaHistoryRequest {
+  account: MonitoringQuotaHistoryAccountTarget;
+  provider?: string;
+  logical_window_id?: number;
+  activation_id?: number;
+  provider_window_id?: string;
+  model_scope_key?: string;
+  days?: number;
+  from_ms?: number;
+  to_ms?: number;
+  limit?: number;
+  cursor?: string;
+  detail_cycle_id?: number;
+}
+
+export interface MonitoringQuotaHistoryActivationItem {
+  id: number;
+  generation: number;
+  status: string;
+  activated_at_ms: number;
+  deactivated_at_ms?: number | null;
+  cycle_count: number;
+}
+
+export interface MonitoringQuotaHistoryWindowItem {
+  logical_window_id: number;
+  provider: string;
+  provider_window_id: string;
+  window_label?: string;
+  window_kind: string;
+  window_mode: string;
+  model_scope_kind: string;
+  model_scope_key?: string;
+  model_ids?: string[];
+  availability: string;
+  generation: number;
+  first_seen_at_ms: number;
+  last_seen_at_ms: number;
+  activations: MonitoringQuotaHistoryActivationItem[];
+}
+
+export interface MonitoringQuotaHistoryUsageBucket {
+  requests: number;
+  success_calls: number;
+  failure_calls: number;
+  total_tokens: number;
+  priced_calls: number;
+  cost_usd?: number | null;
+  cost_coverage: 'empty' | 'complete' | 'partial' | 'unavailable' | string;
+}
+
+export interface MonitoringQuotaHistoryAdjacentComparison {
+  previous_cycle_id: number;
+  previous_actual_start_ms: number;
+  previous_actual_end_ms?: number | null;
+  previous_total_tokens: number;
+  previous_total_requests: number;
+  previous_observed_drop_pp?: number | null;
+  tokens_delta: number;
+  tokens_delta_ratio?: number | null;
+  requests_delta: number;
+  observed_drop_pp_delta?: number | null;
+}
+
+export interface MonitoringQuotaHistoryCycleItem {
+  cycle_id: number;
+  logical_window_id: number;
+  activation_id: number;
+  activation_generation: number;
+  provider: string;
+  provider_window_id: string;
+  window_label?: string;
+  window_kind: string;
+  window_mode: string;
+  model_scope_kind: string;
+  model_scope_key?: string;
+  model_ids?: string[];
+  state: 'active' | 'closed' | 'provisional' | string;
+  boundary_accuracy: AccountQuotaSnapshotBoundaryAccuracy | string;
+  end_reason?: string;
+  scheduled_start_ms?: number | null;
+  scheduled_end_ms?: number | null;
+  actual_start_ms: number;
+  actual_end_ms?: number | null;
+  effective_end_ms: number;
+  duration_seconds?: number | null;
+  snapshot_count: number;
+  first_observed_at_ms?: number | null;
+  last_observed_at_ms?: number | null;
+  first_remaining_percent?: number | null;
+  last_remaining_percent?: number | null;
+  observed_drop_pp?: number | null;
+  plan_type?: string;
+  scope_match_status: 'complete' | 'partial' | 'unmatched' | string;
+  unmatched_requests?: number;
+  is_lineage_ancestor?: boolean;
+  has_lineage_overlap?: boolean;
+  usage: MonitoringQuotaHistoryUsageBucket;
+  adjacent_comparison?: MonitoringQuotaHistoryAdjacentComparison | null;
+}
+
+export interface MonitoringQuotaHistoryCurvePoint {
+  snapshot_id: number;
+  observed_at_ms: number;
+  remaining_percent: number | null;
+  source: string;
+  break_before?: string;
+}
+
+export interface MonitoringQuotaHistorySegment extends MonitoringQuotaHistoryUsageBucket {
+  index: number;
+  kind: 'single_point' | 'interval_mean' | 'sub_point' | 'break' | string;
+  break_reason?: string;
+  from_ms: number;
+  to_ms: number;
+  source?: string;
+  to_source?: string;
+  start_remaining_percent?: number | null;
+  end_remaining_percent?: number | null;
+  drop_pp?: number | null;
+  snapshot_samples: number;
+  boundary_uncertain: boolean;
+  boundary_event_count?: number;
+}
+
+export interface MonitoringQuotaHistoryYieldSummary {
+  eligible: boolean;
+  ineligible_reason?: string;
+  valid_segment_count: number;
+  single_point_segments: number;
+  interval_mean_segments: number;
+  sub_point_segments: number;
+  break_segment_count: number;
+  valid_drop_pp: number;
+  valid_requests: number;
+  valid_tokens: number;
+  valid_priced_calls: number;
+  valid_cost_usd?: number | null;
+  tokens_per_pp?: number | null;
+  requests_per_pp?: number | null;
+  cost_per_pp?: number | null;
+  cost_coverage: 'empty' | 'complete' | 'partial' | 'unavailable' | string;
+  boundary_uncertain_count: number;
+  break_reasons?: string[];
+}
+
+export interface MonitoringQuotaHistoryCycleDetail {
+  cycle_id: number;
+  logical_window_id: number;
+  activation_id: number;
+  snapshot_count: number;
+  snapshots_truncated: boolean;
+  events_truncated: boolean;
+  degraded_reason?: string;
+  gap_threshold_ms: number;
+  curve_points: MonitoringQuotaHistoryCurvePoint[];
+  curve_downsampled: boolean;
+  segments: MonitoringQuotaHistorySegment[];
+  pre_baseline: MonitoringQuotaHistoryUsageBucket;
+  pending_tail: MonitoringQuotaHistoryUsageBucket;
+  cycle_observed: MonitoringQuotaHistoryUsageBucket;
+  yield: MonitoringQuotaHistoryYieldSummary;
+}
+
+export interface MonitoringQuotaHistoryResponse {
+  generated_at_ms: number;
+  account_key: string;
+  provider: string;
+  from_ms: number;
+  to_ms: number;
+  scope_disclaimer: string;
+  selected_window_id?: number;
+  selected_activation_id?: number;
+  windows: MonitoringQuotaHistoryWindowItem[];
+  cycles: MonitoringQuotaHistoryCycleItem[];
+  detail?: MonitoringQuotaHistoryCycleDetail | null;
+  has_more: boolean;
+  cycles_truncated?: boolean;
+  next_cursor?: string;
+  pricing_unavailable: boolean;
+}
+
 export type AccountQuotaSnapshotWindowMode =
   | 'fixed'
   | 'calendar'
@@ -3953,6 +4146,25 @@ export const monitoringAnalyticsApi = {
     return withUsageServiceError(async () => {
       const response = await usageAxios.post<MonitoringAccountWindowUsageResponse>(
         buildUrl(base, '/v0/management/monitoring/account-window-usage'),
+        request,
+        {
+          timeout: USAGE_SERVICE_TIMEOUT_MS,
+          headers: authHeaders(managementKey),
+          signal,
+        }
+      );
+      return response.data;
+    });
+  },
+  getQuotaHistory: async (
+    base: string,
+    managementKey: string | undefined,
+    request: MonitoringQuotaHistoryRequest,
+    signal?: AbortSignal
+  ): Promise<MonitoringQuotaHistoryResponse> => {
+    return withUsageServiceError(async () => {
+      const response = await usageAxios.post<MonitoringQuotaHistoryResponse>(
+        buildUrl(base, '/v0/management/monitoring/quota-history'),
         request,
         {
           timeout: USAGE_SERVICE_TIMEOUT_MS,

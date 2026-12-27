@@ -9,6 +9,7 @@ import type { UseUsageAnalyticsReturn } from '../hooks/useUsageAnalytics';
 import { selectEfficiencyRows } from '../model/csvExport';
 import { formatUsageUsd, type CubeEntityRow } from '../model/cubePivot';
 import { resolveAnalyticsEntityIcon } from '../model/entityIcons';
+import { resolveQuotaHistoryTargetForCubeRow } from '@/features/quota-history';
 import type { EntityDrawerTarget } from './EntityDetailDrawer';
 import pageStyles from '../UsageAnalyticsPage.module.scss';
 import styles from './EfficiencyTab.module.scss';
@@ -22,8 +23,8 @@ export interface EfficiencyTabProps {
   includePartial?: boolean;
   onIncludePartialChange?: (includePartial: boolean) => void;
   onInspectEntity: (target: EntityDrawerTarget) => void;
+  onInspectQuotaHistory?: (row: CubeEntityRow) => void;
 }
-
 const formatSignedUsd = (value: number): string => {
   const abs = Math.abs(value);
   if (abs < 1e-9) return formatUsageUsd(0);
@@ -44,6 +45,7 @@ export function EfficiencyTab({
   includePartial: controlledIncludePartial,
   onIncludePartialChange,
   onInspectEntity,
+  onInspectQuotaHistory,
 }: EfficiencyTabProps) {
   const { t } = useTranslation();
   const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
@@ -339,6 +341,9 @@ export function EfficiencyTab({
                     {t('usage_analytics.efficiency_col_cache_savings')}
                   </th>
                   <th className={styles.numCol}>{t('usage_analytics.efficiency_col_coverage')}</th>
+                  {dimension === 'credentials' && onInspectQuotaHistory ? (
+                    <th className={styles.actionCol} aria-label={t('quota_history.open_button')} />
+                  ) : null}
                 </tr>
               </thead>
               <tbody>
@@ -429,6 +434,26 @@ export function EfficiencyTab({
                           {rowCoveragePct}%
                         </span>
                       </td>
+                      {dimension === 'credentials' && onInspectQuotaHistory ? (
+                        <td className={styles.actionCol}>
+                          {resolveQuotaHistoryTargetForCubeRow(
+                            row,
+                            usage.credentialDisplayContext
+                          ) ? (
+                            <button
+                              type="button"
+                              className={styles.quotaHistoryBtn}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                onInspectQuotaHistory(row);
+                              }}
+                              data-testid={`efficiency-quota-history-${row.id}`}
+                            >
+                              {t('quota_history.open_button')}
+                            </button>
+                          ) : null}
+                        </td>
+                      ) : null}
                     </tr>
                   );
                 })}

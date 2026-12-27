@@ -212,6 +212,120 @@ func CostForModelCandidatesWithServiceTierMatched(modelNames []string, serviceTi
 	return costForPriceWithServiceTier(behaviorModel, serviceTier, tokens, price), true
 }
 
+// CostForModelCandidatesWithServiceTierComplete computes the cost like
+// CostForModelCandidatesWithServiceTierMatched, and only returns complete=true
+// when every non-zero billable token component actually consumed has a
+// configured rate on the resolved price card (distinguishing an explicit $0
+// configured rate from an unconfigured missing rate).
+func CostForModelCandidatesWithServiceTierComplete(modelNames []string, serviceTier string, tokens ModelTokens, prices map[string]model.ModelPrice) (float64, bool) {
+	cost, complete, _ := CostCoverageForModelCandidatesWithServiceTier(modelNames, serviceTier, tokens, prices)
+	return cost, complete
+}
+
+// CostCoverageForModelCandidatesWithServiceTier reports exact cost plus whether
+// all consumed components are covered (complete) and whether a rate card matched
+// the model at all (cardMatched). Callers aggregating multiple requests can use
+// (!complete && cardMatched) to detect when per-request coverage may be partial.
+func CostCoverageForModelCandidatesWithServiceTier(modelNames []string, serviceTier string, tokens ModelTokens, prices map[string]model.ModelPrice) (cost float64, complete bool, cardMatched bool) {
+	behaviorModel, price, matched := resolveCandidatePrice(modelNames, tokens.PricingModel, prices)
+	if !matched {
+		return 0, false, false
+	}
+	allCovered, _ := priceComponentCoverage(behaviorModel, serviceTier, tokens, price)
+	if !allCovered {
+		return 0, false, true
+	}
+	return costForPriceWithServiceTier(behaviorModel, serviceTier, tokens, price), true, true
+}
+
+func priceComponentCoverage(modelName, serviceTier string, tokens ModelTokens, price model.ModelPrice) (allCovered bool, anyCovered bool) {
+	effective := price
+	if activeContextTier(tokens, price) {
+		if ctxPrice, ok := activeContextPrice(tokens, price); ok {
+			effective = ctxPrice
+		}
+	} else {
+		legacyLongContext := len(price.ContextTiers) == 0 && supportsLongContextPremium(modelName) && tokens.LongInputTokens > 0
+		if legacyLongContext {
+			tier := strings.ToLower(strings.TrimSpace(serviceTier))
+			if tier == "priority" || tier == "fast" {
+				shortTokens, longTokens := splitLegacyLongContextTokens(tokens)
+				shortPrice := price
+				if svcPrice, ok := model.ModelPriceForServiceTier(price, serviceTier); ok {
+					shortPrice = svcPrice
+				}
+				sAll, sAny := segmentPriceComponentCoverage(modelName, shortTokens, shortPrice)
+				lAll, lAny := segmentPriceComponentCoverage(modelName, longTokens, price)
+				return sAll && lAll, sAny || lAny
+			}
+			if svcPrice, ok := model.ModelPriceForServiceTier(price, serviceTier); ok {
+				effective = svcPrice
+			}
+		} else if svcPrice, ok := model.ModelPriceForServiceTier(price, serviceTier); ok {
+			effective = svcPrice
+		}
+	}
+	return segmentPriceComponentCoverage(modelName, tokens, effective)
+}
+
+func segmentPriceComponentCoverage(modelName string, tokens ModelTokens, price model.ModelPrice) (allCovered bool, anyCovered bool) {
+	if isGPT56Model(modelName) {
+		price = enrichGPT56BasePrice(modelName, price)
+		// Official GPT-5.6 enrichment fills base prompt/completion/cache_read/cache_creation,
+		// NOT the legacy `Cache` field (which stays 0 unless explicitly set on the card).
+		if _, ok := officialGPT56Price(modelName); ok {
+			price.PromptConfigured = true
+			price.CompletionConfigured = true
+			price.CacheReadConfigured = true
+			price.CacheCreationConfigured = true
+		}
+	}
+	inputTokens := maxInt64(tokens.InputTokens, 0)
+	outputTokens := maxInt64(tokens.OutputTokens, 0)
+	billableReasoningTokens := int64(0)
+	if isGeminiModel(modelName) {
+		billableReasoningTokens = maxInt64(tokens.ReasoningTokens, 0)
+	}
+	cachedTokens := maxInt64(tokens.CachedTokens, 0)
+	cacheReadTokens := maxInt64(tokens.CacheReadTokens, 0)
+	cacheCreationTokens := maxInt64(tokens.CacheCreationTokens, 0)
+	readTokens := cachedTokens + cacheReadTokens
+	promptTokens := maxInt64(inputTokens-readTokens-cacheCreationTokens, 0)
+	billableOutput := outputTokens + billableReasoningTokens
+
+	hasPrompt := configuredPriceValue(price.Prompt, price.PromptConfigured)
+	hasCompletion := configuredPriceValue(price.Completion, price.CompletionConfigured)
+	// costForSegment multiplies legacy cachedTokens strictly by price.Cache (never price.CacheRead).
+	// Only treat legacy Cache as configured when price.Cache > 0, or when CacheRead is explicitly
+	// configured at $0 (free cache card) — never when CacheRead > 0 while Cache is left at 0.
+	hasLegacyCache := price.Cache > 0 || (price.CacheReadConfigured && price.CacheRead == 0)
+	hasCacheRead := configuredPriceValue(price.CacheRead, price.CacheReadConfigured) || price.Cache > 0 || hasPrompt
+	hasCacheCreation := configuredPriceValue(price.CacheCreation, price.CacheCreationConfigured) || hasPrompt
+
+	consumedComponents := 0
+	coveredComponents := 0
+	check := func(tok int64, ok bool) {
+		if tok <= 0 {
+			return
+		}
+		consumedComponents++
+		if ok {
+			coveredComponents++
+		}
+	}
+	check(promptTokens, hasPrompt)
+	check(billableOutput, hasCompletion)
+	check(cachedTokens, hasLegacyCache)
+	check(cacheReadTokens, hasCacheRead)
+	check(cacheCreationTokens, hasCacheCreation)
+
+	if consumedComponents == 0 {
+		anyRate := hasPrompt || hasCompletion || hasLegacyCache || hasCacheRead || hasCacheCreation
+		return anyRate, anyRate
+	}
+	return coveredComponents == consumedComponents, coveredComponents > 0
+}
+
 // NoCacheCostForModelCandidatesWithServiceTierMatched simulates the same usage
 // without cache buckets, rejecting invalid token counts or overlapping buckets.
 func NoCacheCostForModelCandidatesWithServiceTierMatched(modelNames []string, serviceTier string, tokens ModelTokens, prices map[string]model.ModelPrice) (float64, bool) {
