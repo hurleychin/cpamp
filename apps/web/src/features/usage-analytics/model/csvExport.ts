@@ -1,6 +1,7 @@
 import type {
   AnalyticsDistributionStats,
   AnalyticsTelemetryResponse,
+  AnalyticsSessionsResponse,
 } from '@/services/api/usageService';
 import { UNAVAILABLE_COST_DISPLAY } from '@/utils/usage';
 import { computeRowCacheHitRate } from './adapters';
@@ -114,6 +115,30 @@ export const serializeCsvRows = (headers: string[], rows: CsvCellValue[][]): str
     ...rows.map((row) => row.map(escapeCsvField).join(',')),
   ];
   return `\uFEFF${lines.join('\r\n')}`;
+};
+
+export const buildSessionsCsvExport = (
+  page: AnalyticsSessionsResponse | undefined,
+  pageNumber: number,
+  sort: 'recent' | 'cost' | 'requests',
+  timezone: string
+): UsageAnalyticsCsvExport | null => {
+  if (!page?.rows.length) return null;
+  const headers = [
+    'window_from_ms', 'window_to_ms', 'timezone', 'sort', 'page',
+    'truncated_by_retention', 'incomplete', 'session', 'first_ms', 'last_ms',
+    'children', 'requests', 'cost_usd', 'priced_requests', 'tokens',
+    'failed_requests', 'cache_hit_rate', 'models', 'clients',
+  ];
+  const rows = page.rows.map((row) => [
+    page.window.from_ms, page.window.to_ms, timezone, sort, pageNumber,
+    page.coverage.is_truncated_by_retention, page.coverage.is_incomplete,
+    row.label, row.first_ms, row.last_ms, row.child_count, row.inclusive.requests,
+    row.inclusive.cost_usd, row.inclusive.priced_requests, row.inclusive.total_tokens,
+    row.inclusive.failed_requests, row.inclusive.cache_hit_rate,
+    row.models.join(', '), row.client_categories.join(', '),
+  ]);
+  return { filename: 'usage-analytics-sessions.csv', content: serializeCsvRows(headers, rows), rowCount: rows.length };
 };
 
 export const buildCsvExportFilename = (
@@ -720,7 +745,7 @@ export const buildUsageAnalyticsCsvExport = ({
     if (telemetry) {
       table = serializeStabilityCsv(telemetry);
     }
-  } else {
+  } else if (canonicalTab === 'rhythm') {
     table = serializeHeatmapCsv(heatmap, pricingUnavailable);
   }
 

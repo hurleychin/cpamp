@@ -55,6 +55,7 @@ import {
   buildUsageAnalyticsClientsServerFilters,
   buildUsageAnalyticsCubeServerFilters,
   buildUsageAnalyticsFilters,
+  buildUsageAnalyticsFilterSelectorsInclude,
   buildUsageAnalyticsInclude,
   buildUsageAnalyticsTelemetryFilters,
   getSelectableApiKeyHash,
@@ -200,6 +201,9 @@ export interface UseUsageAnalyticsReturn {
   unavailableReason: RequestMonitoringUnavailableReason | '';
   lastRefreshedAt: Date | null;
   refresh: () => void;
+  sessionsRefreshNonce: number;
+  sessionsCanFetch: boolean;
+  debouncedSearchQuery: string;
   apiKeyDisplayMap: UsageApiKeyDisplayMap;
   credentialDisplayContext: UsageCredentialDisplayContext;
   authFiles: string[];
@@ -710,7 +714,7 @@ export function useUsageAnalytics(
     filters: cubeServerFilters,
     dataScopeKey: cubeScopeKey,
     enabled: canFetchAnalytics,
-    paused: routePaused || activeTabState === 'stability',
+    paused: routePaused || activeTabState === 'stability' || activeTabState === 'sessions',
     keepPreviousData: true,
     securityScopeKey: analyticsSecurityScopeKey,
     allowWhenDisabled: true,
@@ -732,7 +736,7 @@ export function useUsageAnalytics(
     filters: clientsServerFilters,
     dataScopeKey: clientsScopeKey,
     enabled: canFetchAnalytics,
-    paused: routePaused || activeTabState !== 'insights',
+    paused: routePaused || (activeTabState !== 'insights' && activeTabState !== 'sessions'),
     keepPreviousData: true,
     securityScopeKey: analyticsSecurityScopeKey,
     allowWhenDisabled: true,
@@ -862,7 +866,7 @@ export function useUsageAnalytics(
     filters: telemetryServerFilters,
     dataScopeKey: telemetryScopeKey,
     enabled: canFetchAnalytics,
-    paused: routePaused || activeTabState === 'rhythm' || activeTabState === 'efficiency',
+    paused: routePaused || activeTabState === 'rhythm' || activeTabState === 'efficiency' || activeTabState === 'sessions',
     keepPreviousData: true,
     securityScopeKey: analyticsSecurityScopeKey,
     allowWhenDisabled: true,
@@ -909,6 +913,18 @@ export function useUsageAnalytics(
       }),
     [debouncedSearchQuery, heatmapFilters, presentationRangeScopeKey, resolvedGranularity]
   );
+  const sessionSelectorsQuery = useMonitoringAnalytics({
+    fromMs: canFetchAnalytics && activeTabState === 'sessions' ? bounds?.fromMs : undefined,
+    toMs: canFetchAnalytics && activeTabState === 'sessions' ? bounds?.toMs : undefined,
+    nowMs: clockNowMs,
+    dataScopeKey: `sessions-selectors:${heatmapDataScopeKey}`,
+    filters: heatmapFilters,
+    include: buildUsageAnalyticsFilterSelectorsInclude(),
+    throttleMs: 0,
+    allowWhenDisabled: true,
+    paused: routePaused || activeTabState !== 'sessions',
+    securityScopeKey: analyticsSecurityScopeKey,
+  });
   const heatmapQuery = useMonitoringAnalytics({
     fromMs: canFetchAnalytics && activeTabState === 'rhythm' ? bounds?.fromMs : undefined,
     toMs: canFetchAnalytics && activeTabState === 'rhythm' ? bounds?.toMs : undefined,
@@ -1583,6 +1599,9 @@ export function useUsageAnalytics(
       if (selectedHeatmapDate) {
         void heatmapDateQuery.refresh({ force: true });
       }
+    } else if (activeTabState === 'sessions') {
+      void sessionSelectorsQuery.refresh({ force: true });
+      void clientsQuery.refresh({ force: true });
     }
   }, [
     activeTabState,
@@ -1594,6 +1613,7 @@ export function useUsageAnalytics(
     isRouteActive,
     refreshNonce,
     selectedHeatmapDate,
+    sessionSelectorsQuery,
     telemetryQuery,
   ]);
 
@@ -1614,7 +1634,7 @@ export function useUsageAnalytics(
       ? heatmapQuery
       : isTelemetryTab
         ? telemetryQuery
-        : cubeQuery;
+        : activeTabState === 'sessions' ? sessionSelectorsQuery : cubeQuery;
   const cubeDataStale = canFetchAnalytics ? cubeQuery.dataStale : false;
   const telemetryDataStale = canFetchAnalytics ? telemetryQuery.dataStale : false;
   const heatmapDataStale = canFetchAnalytics ? heatmapQuery.dataStale : false;
@@ -1780,6 +1800,9 @@ export function useUsageAnalytics(
       ? telemetryQuery.lastRefreshedAt
       : activeQuery.lastRefreshedAt,
     refresh,
+    sessionsRefreshNonce: refreshNonce,
+    sessionsCanFetch: canFetchAnalytics,
+    debouncedSearchQuery,
     apiKeyDisplayMap,
     credentialDisplayContext,
     authFiles,
@@ -1831,6 +1854,8 @@ export function useUsageAnalytics(
     rhythmCubeLoading,
     rhythmCubeLoaded,
     rhythmCubeError,
-    filterOptions: heatmapResponseData?.filter_options,
+    filterOptions: activeTabState === 'sessions'
+      ? (!sessionSelectorsQuery.dataStale ? sessionSelectorsQuery.data?.filter_options : undefined)
+      : heatmapResponseData?.filter_options,
   };
 }

@@ -64,6 +64,7 @@ export const USAGE_ANALYTICS_TABS: UsageAnalyticsTab[] = [
   'efficiency',
   'performance',
   'stability',
+  'sessions',
   'rhythm',
 ];
 

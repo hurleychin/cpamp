@@ -15,13 +15,15 @@ import { InsightsTab } from './components/InsightsTab';
 import { MonitoringPausedNotice } from './components/MonitoringPausedNotice';
 import { PerformanceTab } from './components/PerformanceTab';
 import { StabilityTab } from './components/StabilityTab';
+import { SessionsTab } from './components/SessionsTab';
 import {
   QuotaHistoryDrawer,
   resolveQuotaHistoryTargetForCubeRow,
   type QuotaHistoryTargetContext,
 } from '@/features/quota-history';
 import { useUsageAnalytics } from './hooks/useUsageAnalytics';
-import { buildUsageAnalyticsCsvExport } from './model/csvExport';
+import { useSessions } from './hooks/useSessions';
+import { buildSessionsCsvExport, buildUsageAnalyticsCsvExport } from './model/csvExport';
 import type { CubeEntityRow } from './model/cubePivot';
 import { PricingUnavailableContext } from './model/displayHelpers';
 import styles from './UsageAnalyticsPage.module.scss';
@@ -33,6 +35,7 @@ function UsageAnalyticsPageInner() {
     totalLabel: t('usage_analytics.group_by_total'),
     otherLabel: t('usage_analytics.other_bucket'),
   });
+  const sessions = useSessions(usage);
   const pricingUnavailable = Boolean(
     usage.pricingUnavailable || usage.coverage?.pricing_unavailable
   );
@@ -145,7 +148,7 @@ function UsageAnalyticsPageInner() {
   );
   const [efficiencyDimension, setEfficiencyDimension] = useState<EfficiencyDimension>('models');
   const [efficiencyIncludePartial, setEfficiencyIncludePartial] = useState(false);
-  const csvExport = useMemo(
+  const existingCsvExport = useMemo(
     () =>
       buildUsageAnalyticsCsvExport({
         activeTab: usage.activeTab,
@@ -189,9 +192,13 @@ function UsageAnalyticsPageInner() {
       efficiencyIncludePartial,
     ]
   );
+  const sessionPage = sessions.snapshot?.pages[sessions.snapshot.page];
+  const csvExport = usage.activeTab === 'sessions'
+    ? buildSessionsCsvExport(sessionPage, (sessions.snapshot?.page ?? 0) + 1, sessions.sort, usage.browserTimeZone)
+    : existingCsvExport;
 
   const canExportCsv = Boolean(
-    csvExport && !usage.activeDataStale && !usage.isTransitioning
+    csvExport && (usage.activeTab === 'sessions' ? !sessions.loading : !usage.activeDataStale && !usage.isTransitioning)
   );
 
   const handleExportCsv = useCallback(() => {
@@ -232,7 +239,7 @@ function UsageAnalyticsPageInner() {
     Boolean(usage.telemetryError) &&
     usage.telemetryError !== errorMessage;
   const showEmptyWorkspaceBanner =
-    !usage.loading &&
+    usage.activeTab !== 'sessions' && !usage.loading &&
     !errorMessage &&
     !showTelemetryError &&
     (usage.activeTab === 'rhythm'
@@ -250,7 +257,7 @@ function UsageAnalyticsPageInner() {
     <PricingUnavailableContext.Provider value={pricingUnavailable}>
       <div className={styles.page}>
         <AnalyticsFilterToolbar
-          usage={usage}
+          usage={usage.activeTab === 'sessions' ? { ...usage, loading: sessions.loading, activeDataStale: false, isTransitioning: false, lastRefreshedAt: sessionPage ? new Date(sessionPage.generated_at_ms) : null } : usage}
           advancedOpen={usage.advancedOpen}
           onToggleAdvanced={() => usage.setAdvancedOpen(!usage.advancedOpen)}
           onExportCsv={handleExportCsv}
@@ -282,11 +289,13 @@ function UsageAnalyticsPageInner() {
           </div>
         ) : null}
 
+        {usage.activeTab !== 'sessions' ? (
         <UsageCoverageWarning
           coverage={usage.coverage ?? undefined}
           t={t}
           storageKey="usageAnalytics.coverage_warning_dismissed"
         />
+        ) : null}
 
         {isCubeBackedTab && usage.cubeCoarsened ? (
           <section className={styles.noticeBanner} data-testid="cube-coarsened-banner">
@@ -317,13 +326,13 @@ function UsageAnalyticsPageInner() {
         <div
           className={[
             styles.tabViewport,
-            usage.isTransitioning ? styles.tabViewportTransitioning : '',
+            usage.activeTab !== 'sessions' && usage.isTransitioning ? styles.tabViewportTransitioning : '',
           ]
             .filter(Boolean)
             .join(' ')}
-          aria-busy={usage.isTransitioning || undefined}
+          aria-busy={(usage.activeTab !== 'sessions' && usage.isTransitioning) || undefined}
         >
-          {usage.isTransitioning ? (
+          {usage.activeTab !== 'sessions' && usage.isTransitioning ? (
             <div
               className={styles.transitionProgressOverlay}
               role="status"
@@ -368,6 +377,8 @@ function UsageAnalyticsPageInner() {
             {usage.activeTab === 'stability' ? (
               <StabilityTab usage={usage} suppressErrorBanner />
             ) : null}
+
+            {usage.activeTab === 'sessions' ? <SessionsTab state={sessions} /> : null}
 
             {usage.activeTab === 'rhythm' ? (
               <HeatmapTab usage={usage} pricingUnavailable={pricingUnavailable} />

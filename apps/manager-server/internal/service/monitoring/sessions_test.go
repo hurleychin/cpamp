@@ -1,0 +1,660 @@
+package monitoring
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/store"
+	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/usage"
+)
+
+const sessionFixtureMS = int64(1_772_510_400_000)
+
+var (
+	sessionFixtureKeyA = strings.Repeat("ab", 32)
+	sessionFixtureKeyB = strings.Repeat("cd", 32)
+)
+
+type sessionFixtureEvent struct {
+	id, key, session, parent, model, credential string
+	at                                          int64
+	failed, zeroTokens                          bool
+}
+
+func insertSessionFixtureEvent(t *testing.T, db *sql.DB, event sessionFixtureEvent) {
+	t.Helper()
+	if event.model == "" {
+		event.model = "test-unpriced-model"
+	}
+	tokens, cacheTokens := int64(100), int64(20)
+	if event.zeroTokens {
+		tokens, cacheTokens = 0, 0
+	}
+	timestamp := sessionFixtureMS + event.at
+	if _, err := db.ExecContext(t.Context(), `insert into usage_events (
+		request_id,event_hash,timestamp_ms,timestamp,provider,model,api_key_hash,session_id,parent_session_id,
+		auth_file_snapshot,auth_index,access_token_sha256,source_hash,source,client_category,failed,
+		input_tokens,cached_tokens,total_tokens,created_at_ms
+	) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		"raw-request-"+event.id, event.id, timestamp, time.UnixMilli(timestamp).Format(time.RFC3339Nano), "openai", event.model,
+		event.key, event.session, event.parent, event.credential, "private-index", sessionFixtureKeyA, sessionFixtureKeyA,
+		"private-upstream-source", "codex", event.failed, tokens, cacheTokens, tokens, timestamp); err != nil {
+		t.Fatalf("seed event %s: %v", event.id, err)
+	}
+}
+
+func sessionFixtureRequest() AnalyticsSessionsRequest {
+	return AnalyticsSessionsRequest{
+		FromMS: new(sessionFixtureMS), ToMS: new(sessionFixtureMS + 10_000),
+	}
+}
+
+func TestAnalyticsSessionsStrictLineageAndMetricScope(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	if err := st.SaveModelPrices(t.Context(), map[string]store.ModelPrice{"test-priced-model": {Prompt: 10, Cache: 10}}); err != nil {
+		t.Fatal(err)
+	}
+	const root, anchor, side, dag = "private-shared-root", "private-anchor", "private-side", "private-shared-dag"
+	const other, cross = "private-other-root", "private-cross"
+	const cycle1, cycle2 = "private-cycle-a", "private-cycle-b"
+	for _, e := range []sessionFixtureEvent{
+		{id: "root-a-outside", key: sessionFixtureKeyA, session: root, at: -2000},
+		{id: "anchor-outside", key: sessionFixtureKeyA, session: anchor, parent: root, at: -1000},
+		{id: "other-outside", key: sessionFixtureKeyA, session: other, at: -1000},
+		{id: "side", key: sessionFixtureKeyA, session: side, parent: root, model: "test-priced-model", credential: "sensitive-first.json", at: 1000},
+		{id: "dag-1", key: " " + strings.ToUpper(sessionFixtureKeyA) + " ", session: dag, parent: anchor, model: "test-priced-model", credential: "sensitive-second.json", at: 2000},
+		{id: "dag-2", key: sessionFixtureKeyA, session: dag, parent: side, at: 3000, failed: true},
+		{id: "dag-without-parent", key: sessionFixtureKeyA, session: dag, at: 3100},
+		{id: "root-b", key: sessionFixtureKeyB, session: root, at: 3500, zeroTokens: true},
+		{id: "dag-b", key: sessionFixtureKeyB, session: dag, parent: root, at: 3600},
+		{id: "cross-key", key: sessionFixtureKeyB, session: "private-key-b-orphan", parent: anchor, at: 4000},
+		{id: "cross-root-1", key: sessionFixtureKeyA, session: cross, parent: anchor, at: 5000},
+		{id: "cross-root-2", key: sessionFixtureKeyA, session: cross, parent: other, at: 5100},
+		{id: "cross-descendant", key: sessionFixtureKeyA, session: "private-cross-descendant", parent: cross, at: 5200},
+		{id: "cycle-a", key: sessionFixtureKeyA, session: cycle1, parent: cycle2, at: 6000},
+		{id: "cycle-b", key: sessionFixtureKeyA, session: cycle2, parent: cycle1, at: -500},
+		{id: "cycle-descendant", key: sessionFixtureKeyA, session: "private-cycle-descendant", parent: cycle1, at: 6100},
+		{id: "no-key", session: root, at: 7000},
+		{id: "bad-key", key: "invalid-key", session: root, at: 7100},
+		{id: "no-session", key: sessionFixtureKeyA, at: 7200},
+	} {
+		insertSessionFixtureEvent(t, db, e)
+	}
+	svc := New(st)
+	req := sessionFixtureRequest()
+	req.Sort = new("cost")
+	got, err := svc.AnalyticsSessions(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Total != 2 || len(got.Rows) != 2 || got.Coverage.RetainedRequests != 15 || got.Coverage.AttributedRequests != 6 || got.Coverage.IsTruncatedByRetention {
+		t.Fatalf("incorrect list coverage: %+v", got)
+	}
+	wantAnomalies := map[string]int64{"cross_root": 3, "multiple_parents": 5, "cycle": 2, "missing_parent": 1, "untrusted_session": 3}
+	if got.Summary.UnattributedRequests != 9 || got.Summary.ActiveRoots != 2 || !reflect.DeepEqual(got.Summary.Anomalies, wantAnomalies) {
+		t.Fatalf("summary counts requests (not edges): got %+v", got.Summary)
+	}
+	if got.Summary.RootMetrics.Requests != 1 || got.Summary.RootMetrics.CostUSD != nil || got.Summary.RootMetrics.CacheHitRate != nil || got.Summary.ChildMetrics.Requests != 5 {
+		t.Fatalf("root and child scope mismatch: %+v", got.Summary)
+	}
+	a, b := got.Rows[0], got.Rows[1]
+	if a.FirstMS != sessionFixtureMS+1000 || a.LastMS != sessionFixtureMS+3100 || a.ChildCount != 3 || a.Own.Requests != 0 ||
+		a.Inclusive.Requests != 4 || a.Inclusive.TotalTokens != 400 || a.Inclusive.FailedRequests != 1 || a.Inclusive.PricedRequests != 2 ||
+		a.Inclusive.CostUSD == nil || math.Abs(*a.Inclusive.CostUSD-0.002) > 1e-9 ||
+		a.Inclusive.CacheHitRate == nil || math.Abs(*a.Inclusive.CacheHitRate-0.2) > 1e-9 ||
+		!reflect.DeepEqual(a.Anomalies, []string{"multiple_parents"}) ||
+		b.Own.Requests != 1 || b.Inclusive.Requests != 2 || b.Inclusive.CostUSD != nil {
+		t.Fatalf("invalid scope, masked rows, or partial pricing: A=%+v B=%+v", a, b)
+	}
+	tree := oneSessionSection(t, svc, a.Ref, "tree")
+	if tree.Total != 4 || len(tree.Nodes) != 4 || tree.Nodes[0].ParentRef != nil || tree.Nodes[0].Ref != a.Ref ||
+		tree.Nodes[1].Own.Requests != 0 || tree.Nodes[1].Inclusive.Requests != 3 ||
+		tree.Nodes[2].ParentRef == nil || *tree.Nodes[2].ParentRef != tree.Nodes[1].Ref || tree.Nodes[2].Depth != 2 ||
+		tree.Nodes[3].ParentRef == nil || *tree.Nodes[3].ParentRef != tree.Nodes[0].Ref || tree.Nodes[3].Depth != 1 || tree.Nodes[3].Inclusive.Requests != 1 {
+		t.Fatalf("canonical DFS tree or edge-only ancestry: %+v", tree.Nodes)
+	}
+	if len(tree.Requests)+len(tree.Composition)+len(tree.Timeline) != 0 {
+		t.Fatal("tree response includes extra detail surfaces")
+	}
+	evidence := oneSessionSection(t, svc, a.Ref, "requests")
+	if evidence.Total != 4 || len(evidence.Requests) != 4 || evidence.Requests[0].TimestampMS != sessionFixtureMS+3100 ||
+		evidence.Requests[1].CostUSD != nil || !evidence.Requests[1].Failed || evidence.Requests[0].Ref == evidence.Requests[1].Ref ||
+		evidence.Requests[0].IsRoot || evidence.Requests[0].NodeRef != tree.Nodes[2].Ref || evidence.Requests[0].NodeLabel != tree.Nodes[2].Label ||
+		evidence.Requests[0].CacheHitRate == nil || math.Abs(*evidence.Requests[0].CacheHitRate-0.2) > 1e-9 {
+		t.Fatalf("request evidence not exactly scoped, ordered, or annotated: %+v", evidence.Requests)
+	}
+	composition := oneSessionSection(t, svc, a.Ref, "composition")
+	compositionRequests := map[string]int64{}
+	credentialWithProvider := 0
+	for _, item := range composition.Composition {
+		compositionRequests[item.Dimension] += item.Metrics.Requests
+		if item.Dimension == "credential" && item.Label != "—" && item.Provider == "openai-compatibility" {
+			credentialWithProvider++
+		}
+	}
+	if composition.Total != 5 || compositionRequests["model"] != 4 || compositionRequests["credential"] != 4 || len(composition.Composition) != 5 || credentialWithProvider != 3 {
+		t.Fatalf("wrong composition or missing credential provider: %+v", composition.Composition)
+	}
+	timeline := oneSessionSection(t, svc, a.Ref, "timeline")
+	if timeline.Total != 1 || len(timeline.Timeline) != 1 || timeline.Timeline[0].FromMS != *req.FromMS || timeline.Timeline[0].ToMS != *req.ToMS || timeline.Timeline[0].Metrics.Requests != 4 {
+		t.Fatalf("wrong scoped timeline: %+v", timeline.Timeline)
+	}
+	for _, payload := range []any{got, tree, evidence, composition, timeline} {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range []string{"private-", "sensitive-", "raw-request-", sessionFixtureKeyA, sessionFixtureKeyB, "access_token_sha256"} {
+			if strings.Contains(string(body), raw) {
+				t.Fatalf("raw identity escaped in wire payload: %s", body)
+			}
+		}
+	}
+
+	// Filtering billing/model activity must not filter the retained parent graph.
+	req.Filters = &Filters{Models: []string{"test-priced-model"}}
+	filtered, err := svc.AnalyticsSessions(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filtered.Rows) != 1 || filtered.Coverage.RetainedRequests != 2 || filtered.Coverage.AttributedRequests != 2 || filtered.Rows[0].Own.Requests != 0 || filtered.Rows[0].Inclusive.Requests != 2 {
+		t.Fatalf("filter leaked history metrics or disconnected ancestors: %+v", filtered)
+	}
+}
+
+func oneSessionSection(t *testing.T, svc *Service, ref, section string) *AnalyticsSessionDetailResponse {
+	t.Helper()
+	result, err := svc.AnalyticsSessionDetail(AnalyticsSessionDetailRequest{SessionRef: ref, Section: section})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestAnalyticsSessionsStablePaginationAndScopedTickets(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	const rootA, rootB = "root-a", "root-b"
+	for _, e := range []sessionFixtureEvent{
+		{id: "a1", key: sessionFixtureKeyA, session: rootA, at: 1000},
+		{id: "a2", key: sessionFixtureKeyA, session: rootA, at: 5000},
+		{id: "b1", key: sessionFixtureKeyA, session: rootB, at: 2000},
+	} {
+		insertSessionFixtureEvent(t, db, e)
+	}
+	svc := New(st)
+	req := sessionFixtureRequest()
+	req.Limit = new(1)
+	first, err := svc.AnalyticsSessions(t.Context(), req)
+	if err != nil || first.Total != 2 || first.NextCursor == nil || first.Rows[0].Inclusive.Requests != 2 {
+		t.Fatalf("page one: %+v, %v", first, err)
+	}
+	ref := first.Rows[0].Ref
+	detailReq := AnalyticsSessionDetailRequest{SessionRef: ref, Section: "requests", Limit: req.Limit}
+	detail, err := svc.AnalyticsSessionDetail(detailReq)
+	if err != nil || detail.NextCursor == nil || len(detail.Requests) != 1 || detail.Requests[0].TimestampMS != sessionFixtureMS+5000 {
+		t.Fatalf("detail page one: %+v, %v", detail, err)
+	}
+	// Later writes both change ranking and would change a historical link if a
+	// continuation ever re-read live rows.
+	insertSessionFixtureEvent(t, db, sessionFixtureEvent{id: "a3", key: sessionFixtureKeyA, session: rootA, parent: rootB, at: 9000})
+	second, err := svc.AnalyticsSessions(t.Context(), AnalyticsSessionsRequest{Cursor: first.NextCursor})
+	if err != nil || second.GeneratedAtMS != first.GeneratedAtMS || !reflect.DeepEqual(second.Summary, first.Summary) || second.Total != 2 ||
+		len(second.Rows) != 1 || second.NextCursor != nil || second.Rows[0].FirstMS != sessionFixtureMS+2000 {
+		t.Fatalf("page two changed after later insert: %+v, %v", second, err)
+	}
+	detailReq.Cursor = detail.NextCursor
+	continued, err := svc.AnalyticsSessionDetail(detailReq)
+	if err != nil || continued.NextCursor != nil || len(continued.Requests) != 1 || continued.Requests[0].TimestampMS != sessionFixtureMS+1000 {
+		t.Fatalf("detail page two changed: %+v, %v", continued, err)
+	}
+	for _, bad := range []AnalyticsSessionDetailRequest{
+		{SessionRef: ref, Section: "tree", Cursor: detail.NextCursor},
+		{SessionRef: ref, Section: "requests", Cursor: first.NextCursor},
+		{SessionRef: second.Rows[0].Ref, Section: "requests", Cursor: detail.NextCursor},
+		{SessionRef: "nonexistent", Section: "tree"},
+	} {
+		if _, err := svc.AnalyticsSessionDetail(bad); !errors.Is(err, ErrSessionExpired) {
+			t.Fatalf("invalid detail cursor/ref read yielded %v", err)
+		}
+	}
+	if _, err := svc.AnalyticsSessions(t.Context(), AnalyticsSessionsRequest{Cursor: detail.NextCursor}); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("detail ticket accepted on the list: %v", err)
+	}
+	if _, err := New(st).AnalyticsSessionDetail(AnalyticsSessionDetailRequest{SessionRef: ref, Section: "tree"}); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("reference crossed manager service boundary: %v", err)
+	}
+	newPage, err := svc.AnalyticsSessions(t.Context(), req)
+	if err != nil || newPage.Total != 1 || newPage.Rows[0].Inclusive.Requests != 4 || newPage.Rows[0].Ref == ref {
+		t.Fatalf("new snapshot missed changed lineage: %+v, %v", newPage, err)
+	}
+}
+
+func TestAnalyticsSessionsRefreshAfterSnapshotExpiry(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	ctx := t.Context()
+	const shared = "private-reused-session"
+	for _, event := range []sessionFixtureEvent{
+		{id: "latest", key: sessionFixtureKeyA, session: shared, at: 3000, model: "latest-model"},
+		{id: "selection", key: sessionFixtureKeyB, session: shared, at: 2000},
+		{id: "oldest", key: sessionFixtureKeyA, session: "private-oldest-session", at: 1000},
+	} {
+		insertSessionFixtureEvent(t, db, event)
+	}
+	svc := New(st)
+	req := sessionFixtureRequest()
+	req.Limit, req.Page = new(1), new(2)
+	old, err := svc.AnalyticsSessions(ctx, req)
+	if err != nil || old.Page != 2 || len(old.Rows) != 1 || old.PreviousCursor == nil || old.NextCursor == nil || old.SelectedSession != nil {
+		t.Fatalf("initial page 2: %+v, %v", old, err)
+	}
+	selected := old.Rows[0]
+	if selected.LastMS != sessionFixtureMS+2000 || selected.ReconcileKey == "" || selected.ReconcileKey == shared || selected.ReconcileKey == sessionFixtureKeyB || selected.ReconcileKey == selected.Ref {
+		t.Fatalf("invalid initial selection: %+v", selected)
+	}
+	id, _ := splitSessionToken(selected.Ref)
+	sessionSnapshots.mu.Lock()
+	sessionSnapshots.snapshots[id].expiresAt = time.Now().Add(-time.Second)
+	sessionSnapshots.mu.Unlock()
+	if _, err := svc.AnalyticsSessions(ctx, AnalyticsSessionsRequest{Cursor: old.PreviousCursor}); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("old cursor still usable: %v", err)
+	}
+	for _, ref := range []string{selected.Ref, selected.ReconcileKey} {
+		if _, err := svc.AnalyticsSessionDetail(AnalyticsSessionDetailRequest{SessionRef: ref, Section: "requests"}); !errors.Is(err, ErrSessionExpired) {
+			t.Fatalf("old ref or reconcile key usable for detail: %v", err)
+		}
+	}
+	insertSessionFixtureEvent(t, db, sessionFixtureEvent{id: "new-selection-event", key: sessionFixtureKeyB, session: shared, at: 4000})
+	req.SelectedKey = &selected.ReconcileKey
+	fresh, err := svc.AnalyticsSessions(ctx, req)
+	if err != nil || fresh.Page != 2 || len(fresh.Rows) != 1 || fresh.PreviousCursor == nil || fresh.SelectedSession == nil {
+		t.Fatalf("refreshed page 2: %+v, %v", fresh, err)
+	}
+	if fresh.Rows[0].LastMS != sessionFixtureMS+3000 || fresh.Rows[0].ReconcileKey == selected.ReconcileKey ||
+		fresh.SelectedSession.ReconcileKey != selected.ReconcileKey || fresh.SelectedSession.Ref == selected.Ref || fresh.SelectedSession.Inclusive.Requests != 2 {
+		t.Fatalf("refresh reconciled by rank or leaked across key digests: %+v", fresh)
+	}
+	if detail := oneSessionSection(t, svc, fresh.SelectedSession.Ref, "requests"); len(detail.Requests) != 2 || detail.Requests[0].TimestampMS != sessionFixtureMS+4000 {
+		t.Fatalf("reconciled ref did not resolve to fresh evidence: %+v", detail)
+	}
+	other, err := New(st).AnalyticsSessions(ctx, req)
+	if err != nil || other.SelectedSession != nil || other.Rows[0].ReconcileKey == fresh.Rows[0].ReconcileKey {
+		t.Fatalf("reconcile key crossed service instances: %+v, %v", other, err)
+	}
+	req.Filters = &Filters{Models: []string{"latest-model"}}
+	filtered, err := svc.AnalyticsSessions(ctx, req)
+	if err != nil || filtered.Page != 1 || filtered.Total != 1 || filtered.PreviousCursor != nil || filtered.SelectedSession != nil {
+		t.Fatalf("excluded selection was kept or page was not clamped: %+v, %v", filtered, err)
+	}
+}
+
+func TestAnalyticsSessionsPageAfterSortChange(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	ctx := t.Context()
+	for _, event := range []sessionFixtureEvent{
+		{id: "latest", key: sessionFixtureKeyA, session: "latest", at: 4000},
+		{id: "middle", key: sessionFixtureKeyA, session: "middle", at: 3000},
+		{id: "oldest-a", key: sessionFixtureKeyA, session: "oldest", at: 2000},
+		{id: "oldest-b", key: sessionFixtureKeyA, session: "oldest", at: 1000},
+	} {
+		insertSessionFixtureEvent(t, db, event)
+	}
+	svc := New(st)
+	req := sessionFixtureRequest()
+	req.Limit, req.Page = new(1), new(math.MaxInt)
+	recent, err := svc.AnalyticsSessions(ctx, req)
+	if err != nil || recent.Page != 3 || len(recent.Rows) != 1 || recent.NextCursor != nil || recent.Rows[0].Inclusive.Requests != 2 {
+		t.Fatalf("out-of-range page did not clamp to the final recent result: %+v, %v", recent, err)
+	}
+	req.Sort, req.Page, req.SelectedKey = new("requests"), new(recent.Page), &recent.Rows[0].ReconcileKey
+	ranked, err := svc.AnalyticsSessions(ctx, req)
+	if err != nil || ranked.Page != recent.Page || len(ranked.Rows) != 1 || ranked.Rows[0].LastMS != sessionFixtureMS+3000 || ranked.SelectedSession == nil ||
+		ranked.SelectedSession.ReconcileKey != *req.SelectedKey || ranked.PreviousCursor == nil || ranked.NextCursor != nil {
+		t.Fatalf("sort did not apply before slicing or changed the selection: %+v, %v", ranked, err)
+	}
+	previous, err := svc.AnalyticsSessions(ctx, AnalyticsSessionsRequest{Cursor: ranked.PreviousCursor})
+	if err != nil || previous.Page != 2 || len(previous.Rows) != 1 || previous.Rows[0].LastMS != sessionFixtureMS+4000 ||
+		previous.PreviousCursor == nil || previous.NextCursor == nil || previous.SelectedSession != nil {
+		t.Fatalf("backward cursor did not return sorted page 2: %+v, %v", previous, err)
+	}
+	forward, err := svc.AnalyticsSessions(ctx, AnalyticsSessionsRequest{Cursor: previous.NextCursor, Limit: req.Limit})
+	if err != nil || forward.Page != ranked.Page || len(forward.Rows) != 1 || forward.Rows[0].Ref != ranked.Rows[0].Ref {
+		t.Fatalf("forward cursor did not return to the same sorted page: %+v, %v", forward, err)
+	}
+	for _, bad := range []AnalyticsSessionsRequest{
+		{Cursor: ranked.PreviousCursor, Page: req.Page},
+		{Cursor: ranked.PreviousCursor, SelectedKey: req.SelectedKey},
+		{Cursor: ranked.PreviousCursor, Limit: new(2)},
+		{FromMS: req.FromMS, ToMS: req.ToMS, Page: new(0)},
+	} {
+		if _, err := svc.AnalyticsSessions(ctx, bad); !errors.Is(err, ErrSessionRequest) {
+			t.Fatalf("invalid pagination request accepted: %+v, %v", bad, err)
+		}
+	}
+}
+
+func TestAnalyticsSessionsArchiveGapAndEmptyPricing(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	ctx := t.Context()
+	parent := monitoringEvent("session-archive-parent", sessionFixtureMS+1000, "test-unpriced-model", "session-fixture", "fixture", false, 100, 0, 0, 0, 100, nil)
+	parent.APIKeyHash = sessionFixtureKeyA
+	parent.SessionID = "archived-parent"
+	if _, err := st.InsertEvents(ctx, []usage.Event{parent}); err != nil {
+		t.Fatalf("insert archive parent: %v", err)
+	}
+	insertSessionFixtureEvent(t, db, sessionFixtureEvent{id: "retained-child", key: sessionFixtureKeyA, session: "child", parent: "archived-parent", at: 5000})
+	catchUpMonitoringArchiveDeleteReadiness(t, ctx, st)
+	archiveMonitoringEventsThrough(t, ctx, st, sessionFixtureMS+3000)
+	svc := New(st)
+	got, err := svc.AnalyticsSessions(ctx, sessionFixtureRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Coverage.IsTruncatedByRetention || got.Coverage.RetainedRequests != 1 || got.Coverage.AttributedRequests != 0 || got.Summary.UnattributedRequests != 1 ||
+		got.Summary.Anomalies["missing_parent"] != 1 || got.Total != 0 || got.Rows == nil || got.NextCursor != nil || got.Summary.RootMetrics.CostUSD != nil {
+		t.Fatalf("archive gap invented ancestry or pricing: %+v", got)
+	}
+	req := sessionFixtureRequest()
+	req.FromMS = new(sessionFixtureMS + 3000)
+	req.Page = new(math.MaxInt)
+	strict, err := svc.AnalyticsSessions(ctx, req)
+	if err != nil || strict.Coverage.IsTruncatedByRetention || strict.Summary.Anomalies["missing_parent"] != 1 || strict.Page != 1 ||
+		strict.Rows == nil || strict.PreviousCursor != nil || strict.NextCursor != nil || strict.SelectedSession != nil {
+		t.Fatalf("deletion outside scope or incorrect empty page: %+v, %v", strict, err)
+	}
+}
+
+func TestAnalyticsSessionsReportsIncompleteReconciledDay(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	day := time.UnixMilli(sessionFixtureMS).UTC().Format(time.DateOnly)
+	if _, err := db.ExecContext(t.Context(), `insert into usage_coverage_incomplete_days
+		(day, reason, source, recorded_at_ms) values (?, 'reconcile_mismatch', 'upgrade_reconcile', 1)`, day); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(st)
+	marked, err := svc.AnalyticsSessions(t.Context(), sessionFixtureRequest())
+	if err != nil || !marked.Coverage.IsIncomplete || marked.Coverage.IsTruncatedByRetention {
+		t.Fatalf("marked day must be incomplete without any known deletion: %+v, %v", marked, err)
+	}
+	start := sessionFixtureMS + (24 * time.Hour).Milliseconds()
+	other, err := svc.AnalyticsSessions(t.Context(), AnalyticsSessionsRequest{FromMS: &start, ToMS: new(start + 1000)})
+	if err != nil || other.Coverage.IsIncomplete || other.Coverage.IsTruncatedByRetention {
+		t.Fatalf("next unmarked day must not inherit the coverage warning: %+v, %v", other, err)
+	}
+}
+
+func TestAnalyticsSessionsCountsPersistedCacheReadOnce(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	ctx := t.Context()
+	openAI := monitoringEvent("session-cache-openai", sessionFixtureMS+1000, "gpt-5", "fixture", "fixture", false, 1000, 0, 0, 200, 1000, nil)
+	openAI.SessionID = "cache-fixture-openai"
+	claude := monitoringEvent("session-cache-claude", sessionFixtureMS+2000, "claude-sonnet", "fixture", "fixture", false, 700, 0, 0, 300, 1000, nil)
+	claude.SessionID = "cache-fixture-claude"
+	claude.CacheReadTokens, claude.CacheCreationTokens = 200, 100
+	claude.Provider = "anthropic"
+	if _, err := st.InsertEvents(ctx, []usage.Event{openAI, claude}); err != nil {
+		t.Fatal(err)
+	}
+	legacy := sessionFixtureEvent{id: "session-cache-legacy", key: sessionFixtureKeyA, session: "cache-fixture-legacy", at: 3000}
+	insertSessionFixtureEvent(t, db, legacy)
+	if _, err := db.ExecContext(ctx, `update usage_events set normalized_cache_read_tokens = null where event_hash = ?`, legacy.id); err != nil {
+		t.Fatal(err)
+	}
+	result, err := New(st).AnalyticsSessions(ctx, sessionFixtureRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Rows) != 3 {
+		t.Fatalf("expected three independent sessions, got %d", len(result.Rows))
+	}
+	for _, row := range result.Rows {
+		if row.Own.CacheHitRate == nil || *row.Own.CacheHitRate != 0.2 {
+			t.Fatalf("session activity %d: cache hit rate = %v, want 0.2", row.LastMS, row.Own.CacheHitRate)
+		}
+	}
+}
+
+func TestSessionSnapshotCacheExpiryCapacityAndImmutability(t *testing.T) {
+	cache := sessionSnapshotCache{snapshots: make(map[string]*sessionSnapshot)}
+	t.Cleanup(func() {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		for id := range cache.snapshots {
+			cache.evict(id)
+		}
+	})
+	owner := &Service{}
+	newSnapshot := func() *sessionSnapshot {
+		s := &sessionSnapshot{id: newSessionToken(), bytes: 1024, events: 2}
+		s.result.Rows = []AnalyticsSessionRow{{Ref: s.id + "." + newSessionToken(), Models: []string{"model-a"}}, {Models: []string{"model-b"}}}
+		s.roots = map[string]int{s.result.Rows[0].Ref: 0}
+		s.details = make([]sessionRootDetail, 2)
+		return s
+	}
+	original := newSnapshot()
+	first, err := cache.publish(owner, original, 1, 1, nil)
+	if err != nil || first.NextCursor == nil {
+		t.Fatalf("publish: %+v, %v", first, err)
+	}
+	first.Rows[0].Models[0] = "mutated"
+	again, err := cache.detailPage(owner, AnalyticsSessionDetailRequest{SessionRef: first.Rows[0].Ref, Section: "tree"}, 1)
+	if err != nil || again.Session.Models[0] != "model-a" {
+		t.Fatalf("snapshot was changed by its reader: %+v, %v", again, err)
+	}
+	cache.mu.Lock()
+	original.expiresAt = time.Now().Add(-time.Millisecond)
+	cache.mu.Unlock()
+	if _, err := cache.listPage(owner, *first.NextCursor, nil); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("expired cursor result: %v", err)
+	}
+	first, err = cache.publish(owner, newSnapshot(), 1, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range maxSessionSnapshots {
+		if _, err := cache.publish(owner, newSnapshot(), 1, 1, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := cache.listPage(owner, *first.NextCursor, nil); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("evicted cursor result: %v", err)
+	}
+	oversize := newSnapshot()
+	oversize.bytes = maxSessionSnapshotBytes + 1
+	if _, err := cache.publish(owner, oversize, 1, 1, nil); !errors.Is(err, ErrSessionQueryBudget) {
+		t.Fatalf("oversized snapshot did not fail closed: %v", err)
+	}
+}
+
+func TestAnalyticsSessionsPageDefaultsAndSorts(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	ctx := context.Background()
+	if err := st.SaveModelPrices(ctx, map[string]store.ModelPrice{"explicit-zero-price": {PromptConfigured: true}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 26 {
+		id := fmt.Sprintf("root-%02d", i)
+		insertSessionFixtureEvent(t, db, sessionFixtureEvent{id: id, key: sessionFixtureKeyA, session: id, at: int64(i + 1)})
+	}
+	insertSessionFixtureEvent(t, db, sessionFixtureEvent{id: "zero-pricing", key: sessionFixtureKeyA, session: "root-00", at: 11, model: "explicit-zero-price"})
+	svc := New(st)
+	req := sessionFixtureRequest()
+	recent, err := svc.AnalyticsSessions(ctx, req)
+	if err != nil || len(recent.Rows) != defaultSessionPage || recent.NextCursor == nil || recent.Rows[0].LastMS != sessionFixtureMS+26 {
+		t.Fatalf("default page/recent ranking: %+v, %v", recent, err)
+	}
+	for _, sort := range []string{"requests", "cost"} {
+		req.Sort = new(sort)
+		ranked, err := svc.AnalyticsSessions(ctx, req)
+		if err != nil || ranked.Rows[0].Inclusive.Requests != 2 || ranked.Rows[0].Inclusive.PricedRequests != 1 || ranked.Rows[0].Inclusive.CostUSD == nil || *ranked.Rows[0].Inclusive.CostUSD != 0 {
+			t.Fatalf("%s ranking or priced zero: %+v, %v", sort, ranked, err)
+		}
+	}
+}
+
+func TestSessionTimelineKeepsBothHoursInDSTFold(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := time.Date(2026, time.November, 1, 5, 30, 0, 0, time.UTC).UnixMilli()
+	second := first + cubeHourMS
+	window := AnalyticsSessionWindow{FromMS: first - cubeHourMS, ToMS: second + cubeHourMS}
+	firstFrom, firstTo := sessionTimelineBucket(first, cubeHourMS, window, loc)
+	secondFrom, secondTo := sessionTimelineBucket(second, cubeHourMS, window, loc)
+	if firstTo != secondFrom || firstFrom >= first || first >= firstTo || secondFrom >= second || second >= secondTo {
+		t.Fatalf("folded civil hour was merged or clipped: %d-%d and %d-%d", firstFrom, firstTo, secondFrom, secondTo)
+	}
+}
+
+func TestSessionTimelineAdaptiveGranularityBySessionSpan(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	ctx := t.Context()
+	sevenDayWindow := AnalyticsSessionsRequest{
+		FromMS: new(sessionFixtureMS),
+		ToMS:   new(sessionFixtureMS + 7*24*cubeHourMS),
+	}
+	// Short 55s session inside a 7-day window should use 10s buckets (multiple buckets, not 1 day bucket).
+	for _, offset := range []int64{2_000, 15_000, 35_000, 57_000} {
+		insertSessionFixtureEvent(t, db, sessionFixtureEvent{
+			id: fmt.Sprintf("short-%d", offset), key: sessionFixtureKeyA, session: "short-sess", at: offset,
+		})
+	}
+	// 20-hour session inside a 7-day window should use 1-hour buckets (not 2 day buckets).
+	for _, hr := range []int64{1, 5, 14, 21} {
+		insertSessionFixtureEvent(t, db, sessionFixtureEvent{
+			id: fmt.Sprintf("med-%d", hr), key: sessionFixtureKeyA, session: "med-sess", at: hr * cubeHourMS,
+		})
+	}
+	// 4-day session should use civil day buckets.
+	for _, day := range []int64{1, 5} {
+		insertSessionFixtureEvent(t, db, sessionFixtureEvent{
+			id: fmt.Sprintf("long-%d", day), key: sessionFixtureKeyA, session: "long-sess", at: day * 24 * cubeHourMS,
+		})
+	}
+	svc := New(st)
+	list, err := svc.AnalyticsSessions(ctx, sevenDayWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(list.Rows))
+	}
+	// Rows are sorted by recent: long-sess (day 5), med-sess (hr 21), short-sess (57s).
+	longTL := oneSessionSection(t, svc, list.Rows[0].Ref, "timeline")
+	medTL := oneSessionSection(t, svc, list.Rows[1].Ref, "timeline")
+	shortTL := oneSessionSection(t, svc, list.Rows[2].Ref, "timeline")
+
+	if len(shortTL.Timeline) != 4 || shortTL.Timeline[0].ToMS-shortTL.Timeline[0].FromMS != 10_000 {
+		t.Fatalf("short 55s session expected 4 x 10s buckets, got %+v", shortTL.Timeline)
+	}
+	if len(medTL.Timeline) != 4 || medTL.Timeline[0].ToMS-medTL.Timeline[0].FromMS != cubeHourMS {
+		t.Fatalf("20h session expected 4 x 1h buckets, got %+v", medTL.Timeline)
+	}
+	if len(longTL.Timeline) != 2 || longTL.Timeline[0].ToMS-longTL.Timeline[0].FromMS != 24*cubeHourMS {
+		t.Fatalf("4d session expected 2 x 1d buckets, got %+v", longTL.Timeline)
+	}
+}
+
+func TestAnalyticsSessionsClassifiesBlankClientCategoryReadOnly(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	ctx := t.Context()
+	rawUA := "omp/19.0.0 (private-device-token-do-not-expose)"
+	ts := sessionFixtureMS + 1000
+	if _, err := db.ExecContext(ctx, `insert into usage_events (
+		request_id,event_hash,timestamp_ms,timestamp,provider,model,api_key_hash,session_id,parent_session_id,
+		auth_file_snapshot,auth_index,access_token_sha256,source_hash,source,client_category,user_agent,failed,
+		input_tokens,cached_tokens,total_tokens,created_at_ms
+	) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		"req-omp-1", "hash-omp-1", ts, time.UnixMilli(ts).Format(time.RFC3339Nano), "openai", "gpt-5.2",
+		sessionFixtureKeyA, "omp-session-root", "", "cred.json", "idx", sessionFixtureKeyA, sessionFixtureKeyA,
+		"src", "", rawUA, false, 100, 50, 100, ts); err != nil {
+		t.Fatal(err)
+	}
+	tsWB := sessionFixtureMS + 2000
+	if _, err := db.ExecContext(ctx, `insert into usage_events (
+		request_id,event_hash,timestamp_ms,timestamp,provider,model,api_key_hash,session_id,parent_session_id,
+		auth_file_snapshot,auth_index,access_token_sha256,source_hash,source,client_category,user_agent,failed,
+		input_tokens,cached_tokens,total_tokens,created_at_ms
+	) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		"req-wb-1", "hash-wb-1", tsWB, time.UnixMilli(tsWB).Format(time.RFC3339Nano), "openai", "gpt-5.2",
+		sessionFixtureKeyA, "wb-session-root", "", "cred.json", "idx", sessionFixtureKeyA, sessionFixtureKeyA,
+		"src", "", "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0", false, 100, 50, 100, tsWB); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := New(st)
+	got, err := svc.AnalyticsSessions(ctx, sessionFixtureRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(got.Rows))
+	}
+	// Default sort is recent: WorkBuddy (ts+2000) first, OMP (ts+1000) second.
+	if !reflect.DeepEqual(got.Rows[0].ClientCategories, []string{"workbuddy"}) ||
+		!reflect.DeepEqual(got.Rows[1].ClientCategories, []string{"omp"}) {
+		t.Fatalf("unexpected fallback categories: row0=%v row1=%v", got.Rows[0].ClientCategories, got.Rows[1].ClientCategories)
+	}
+	payload, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(payload), "private-device-token") || strings.Contains(string(payload), "5.9.3") {
+		t.Fatalf("raw user_agent leaked into response: %s", string(payload))
+	}
+
+	// Verify historical rows were NOT mutated in SQLite.
+	var persisted string
+	if err := db.QueryRowContext(ctx, `select coalesce(client_category, '') from usage_events where event_hash = 'hash-omp-1'`).Scan(&persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted != "" {
+		t.Fatalf("expected read-only query without DB mutation, got stored client_category=%q", persisted)
+	}
+}
+
+func TestSessionDetailOmitsUnrecognizedProviderLabels(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	for i, id := range []string{"provider-a", "provider-b", "provider-c"} {
+		insertSessionFixtureEvent(t, db, sessionFixtureEvent{id: id, key: sessionFixtureKeyA, session: "root", credential: "shared.json", at: int64(i+1) * 1000})
+	}
+	for _, pair := range [][2]string{{"provider-a", "personal account one.json"}, {"provider-b", "personal account two"}, {"provider-c", "codex"}} {
+		if _, err := db.ExecContext(t.Context(), `update usage_events set auth_provider_snapshot = ? where event_hash = ?`, pair[1], pair[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := New(st)
+	list, err := svc.AnalyticsSessions(t.Context(), sessionFixtureRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Rows) != 1 {
+		t.Fatalf("want 1 session, got %d", len(list.Rows))
+	}
+	for _, section := range []string{"requests", "composition"} {
+		detail := oneSessionSection(t, svc, list.Rows[0].Ref, section)
+		payload, err := json.Marshal(detail)
+		if err != nil || strings.Contains(string(payload), "personal account") || strings.Contains(string(payload), "shared.json") || !strings.Contains(string(payload), `"provider":"codex"`) {
+			t.Fatalf("invalid %s provider projection: %s (%v)", section, payload, err)
+		}
+		if section == "composition" {
+			var groups int
+			for _, item := range detail.Composition {
+				if item.Dimension == "credential" && item.Metrics.Requests == 1 {
+					groups++
+				}
+			}
+			if groups != 3 {
+				t.Fatalf("want 3 distinct anonymous credential groups, got %d", groups)
+			}
+		}
+	}
+}

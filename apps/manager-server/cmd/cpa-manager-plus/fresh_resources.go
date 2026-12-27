@@ -1956,7 +1956,9 @@ func legacyBridgePathAllowed(resource, method string) bool {
 		"v0/management/monitoring/analytics",
 		"v0/management/monitoring/analytics/cube",
 		"v0/management/monitoring/analytics/clients",
-		"v0/management/monitoring/analytics/telemetry":
+		"v0/management/monitoring/analytics/telemetry",
+		"v0/management/monitoring/analytics/sessions",
+		"v0/management/monitoring/analytics/session-detail":
 		return allowed(http.MethodPost)
 	case "v0/management/quota-snapshots", "v0/management/quota-snapshots/query":
 		return allowed(http.MethodPost)

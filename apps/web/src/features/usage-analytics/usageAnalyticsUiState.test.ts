@@ -74,6 +74,7 @@ describe('usageAnalyticsUiState', () => {
       'efficiency',
       'performance',
       'stability',
+      'sessions',
       'rhythm',
     ]);
     expect(getDefaultUsageAnalyticsUiState()).toEqual({

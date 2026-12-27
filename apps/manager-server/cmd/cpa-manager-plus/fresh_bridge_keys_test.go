@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -125,6 +126,18 @@ func assertBridgeContainmentAndSanitization(
 	doReq func(method, resource, body string) (int, []byte),
 ) {
 	t.Helper()
+
+	for _, endpoint := range []string{"sessions", "session-detail"} {
+		resource := "cpamp/v0/management/monitoring/analytics/" + endpoint
+		status, body := doReq(http.MethodPost, resource, `{}`)
+		if status != http.StatusBadRequest || !bytes.Contains(body, []byte(`"invalid_session_request"`)) {
+			t.Fatalf("[%s] POST %s did not reach the session handler: %d %s", modeLabel, resource, status, body)
+		}
+		status, body = doReq(http.MethodGet, resource, "")
+		if status != http.StatusNotFound {
+			t.Fatalf("[%s] GET %s should not be bridged: %d %s", modeLabel, resource, status, body)
+		}
+	}
 
 	// 1. All client-key write routes are refused with 409 and zero upstream write requests.
 	for _, writeCase := range []struct {

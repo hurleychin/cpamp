@@ -139,6 +139,11 @@ var derivedIndexStatements = []struct {
 	{"idx_usage_events_failed_ts", "usage_events", `create index if not exists idx_usage_events_failed_ts on usage_events(timestamp_ms, fail_status_code, fail_code) where failed = 1`},
 	{"idx_usage_events_ts_client_cat", "usage_events", `create index if not exists idx_usage_events_ts_client_cat on usage_events(timestamp_ms, client_category)`},
 	{"idx_usage_events_request_id", "usage_events", `create index if not exists idx_usage_events_request_id on usage_events(request_id)`},
+	// Match the tuple expressions and partial predicate in usageevent's ancestor query.
+	{"idx_usage_events_session_ancestry", "usage_events", `create index if not exists idx_usage_events_session_ancestry on usage_events(
+		lower(trim(api_key_hash, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))),
+		cast(session_id as text) collate binary, id)
+		where length(cast(api_key_hash as blob)) <= 128 and length(cast(session_id as blob)) between 1 and 512`},
 	{"idx_usage_events_model", "usage_events", `create index if not exists idx_usage_events_model on usage_events(model)`},
 	{"idx_usage_events_auth_index", "usage_events", `create index if not exists idx_usage_events_auth_index on usage_events(auth_index)`},
 	{"idx_usage_events_endpoint", "usage_events", `create index if not exists idx_usage_events_endpoint on usage_events(endpoint)`},

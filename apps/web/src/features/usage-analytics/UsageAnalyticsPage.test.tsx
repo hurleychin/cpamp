@@ -65,6 +65,11 @@ vi.mock('./hooks/useUsageAnalytics', () => ({
   useUsageAnalytics: () => mocks.usageState,
 }));
 
+vi.mock('./hooks/useSessions', () => ({
+  useSessions: () => ({ snapshot: null, loading: false, sort: 'recent' }),
+}));
+vi.mock('./components/SessionsTab', () => ({ SessionsTab: () => <div data-testid="sessions-tab" /> }));
+
 vi.mock('@/utils/download', () => ({
   downloadBlob: (options: unknown) => mocks.downloadBlob(options),
 }));
@@ -567,6 +572,9 @@ const createUsageState = (
     unavailableReason: '',
     lastRefreshedAt: null,
     refresh: vi.fn(),
+    sessionsRefreshNonce: 0,
+    sessionsCanFetch: true,
+    debouncedSearchQuery: '',
     apiKeyDisplayMap: new Map(),
     credentialDisplayContext: {
       authMetaMap: new Map(),
@@ -834,6 +842,15 @@ describe('UsageAnalyticsPage', () => {
       'usage_analytics.partial_pricing_badge',
       { percent: '99.9' },
     ]);
+  });
+
+  it('renders sessions without stale cube coverage, empty notices or transition overlay', () => {
+    mocks.usageState = createUsageState({ activeTab: 'sessions', isTransitioning: true });
+    const renderer = renderPage();
+    expect(renderer.root.findByProps({ 'data-testid': 'sessions-tab' })).toBeDefined();
+    expect(renderer.root.findAllByType(UsageCoverageWarning)).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'usage-analytics-transitioning-indicator' })).toHaveLength(0);
+    expect(getText(renderer.root)).not.toContain('usage_analytics.empty_title');
   });
 
   it('hides compare toggle and granularity badge on rhythm tab, and renders transition indicator', () => {

@@ -1056,6 +1056,77 @@ export interface MonitoringAnalyticsFilters {
   cache_status?: string;
 }
 
+export interface SessionMetrics {
+  requests: number;
+  failed_requests: number;
+  total_tokens: number;
+  cost_usd: number | null;
+  priced_requests: number;
+  cache_hit_rate: number | null;
+}
+
+export interface AnalyticsSessionRow {
+  ref: string;
+  reconcile_key?: string;
+  label: string;
+  first_ms: number;
+  last_ms: number;
+  child_count: number;
+  client_categories: string[];
+  models: string[];
+  own: SessionMetrics;
+  inclusive: SessionMetrics;
+  anomalies: string[];
+}
+
+export type AnalyticsSessionsRequest =
+  | { from_ms: number; to_ms: number; timezone?: string; filters?: MonitoringAnalyticsFilters; search_query?: string; search_api_key_hash?: string; sort?: 'recent' | 'cost' | 'requests'; limit?: number; page?: number; selected_key?: string }
+  | { cursor: string; limit?: number };
+
+export interface AnalyticsSessionsResponse {
+  generated_at_ms: number;
+  window: { from_ms: number; to_ms: number };
+  coverage: { retained_requests: number; attributed_requests: number; is_truncated_by_retention: boolean; is_incomplete?: boolean };
+  summary: { active_roots: number; unattributed_requests: number; root_metrics: SessionMetrics; child_metrics: SessionMetrics; anomalies: Record<string, number> };
+  total: number;
+  rows: AnalyticsSessionRow[];
+  page?: number;
+  previous_cursor?: string | null;
+  selected_session?: AnalyticsSessionRow | null;
+  next_cursor: string | null;
+}
+
+export type AnalyticsSessionSection = 'tree' | 'timeline' | 'composition' | 'requests';
+export interface AnalyticsSessionDetailRequest {
+  session_ref: string;
+  section: AnalyticsSessionSection;
+  cursor?: string;
+  limit?: number;
+}
+export interface AnalyticsSessionDetailResponse {
+  session: AnalyticsSessionRow;
+  section: AnalyticsSessionSection;
+  total?: number;
+  nodes: Array<{ ref: string; parent_ref: string | null; label: string; depth: number; own: SessionMetrics; inclusive: SessionMetrics; anomalies: string[] }>;
+  timeline: Array<{ from_ms: number; to_ms: number; metrics: SessionMetrics }>;
+  timeline_bucket_ms?: number;
+  composition: Array<{ dimension: 'model' | 'credential'; label: string; provider?: string; metrics: SessionMetrics }>;
+  requests: Array<{
+    ref: string;
+    timestamp_ms: number;
+    model: string;
+    provider: string;
+    node_ref?: string;
+    node_label?: string;
+    is_root?: boolean;
+    failed: boolean;
+    total_tokens: number;
+    cost_usd: number | null;
+    cache_hit_rate?: number | null;
+  }>;
+  next_cursor: string | null;
+}
+
 export interface MonitoringAnalyticsEventsPageRequest {
   limit?: number;
   before_ms?: number | null;
@@ -4194,6 +4265,30 @@ export const monitoringAnalyticsApi = {
       return response.data;
     });
   },
+  getAnalyticsSessions: async (
+    base: string,
+    managementKey: string | undefined,
+    request: AnalyticsSessionsRequest,
+    signal?: AbortSignal
+  ): Promise<AnalyticsSessionsResponse> => withUsageServiceError(async () => {
+    const response = await usageAxios.post<AnalyticsSessionsResponse>(
+      buildUrl(base, '/v0/management/monitoring/analytics/sessions'), request,
+      { timeout: USAGE_SERVICE_TIMEOUT_MS, headers: authHeaders(managementKey), signal }
+    );
+    return response.data;
+  }),
+  getAnalyticsSessionDetail: async (
+    base: string,
+    managementKey: string | undefined,
+    request: AnalyticsSessionDetailRequest,
+    signal?: AbortSignal
+  ): Promise<AnalyticsSessionDetailResponse> => withUsageServiceError(async () => {
+    const response = await usageAxios.post<AnalyticsSessionDetailResponse>(
+      buildUrl(base, '/v0/management/monitoring/analytics/session-detail'), request,
+      { timeout: USAGE_SERVICE_TIMEOUT_MS, headers: authHeaders(managementKey), signal }
+    );
+    return response.data;
+  }),
   getAnalyticsCube: async (
     base: string,
     managementKey: string | undefined,

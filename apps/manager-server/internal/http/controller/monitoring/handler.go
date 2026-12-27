@@ -28,11 +28,14 @@ type Handler struct {
 }
 
 func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimRight(r.URL.Path, "/")
+	if path == analyticsSessionsPath || path == analyticsSessionDetailPath {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	if !middleware.AuthorizePanel(w, r, h.App.AdminAuthService) {
 		return
 	}
 
-	path := strings.TrimRight(r.URL.Path, "/")
 	if path == "/v0/management/monitoring/header-snapshots" {
 		h.handleHeaderSnapshots(w, r)
 		return
@@ -59,6 +62,14 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "/v0/management/monitoring/analytics/telemetry" {
 		h.handleAnalyticsTelemetry(w, r)
+		return
+	}
+	if path == analyticsSessionsPath {
+		h.handleAnalyticsSessions(w, r)
+		return
+	}
+	if path == analyticsSessionDetailPath {
+		h.handleAnalyticsSessionDetail(w, r)
 		return
 	}
 	if path != "/v0/management/monitoring/analytics" {

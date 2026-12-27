@@ -8,6 +8,7 @@ export type UsageAnalyticsTab =
   | 'efficiency'
   | 'performance'
   | 'stability'
+  | 'sessions'
   | 'rhythm';
 
 export type CanonicalAnalyticsTab = UsageAnalyticsTab;

@@ -776,6 +776,19 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
     expect(latestResult?.trendSeries.comparisonValues).not.toBeNull();
   });
 
+  it('uses a slim selector query and pauses cube and telemetry on sessions', async () => {
+    await mount(['/usage-analytics?tab=sessions']);
+    expect(latestResult?.activeTab).toBe('sessions');
+    expect(useMonitoringAnalyticsCubeMock.mock.lastCall?.[0].paused).toBe(true);
+    expect(useMonitoringAnalyticsTelemetryMock.mock.lastCall?.[0].paused).toBe(true);
+    const selectors = [...useMonitoringAnalyticsMock.mock.calls].reverse().find(
+      ([params]) => params.dataScopeKey?.startsWith('sessions-selectors:')
+    )?.[0];
+    expect(selectors?.paused).toBe(false);
+    expect(selectors?.include?.filter_selectors).toBe(true);
+    expect(selectors?.include?.heatmap).not.toBe(true);
+  });
+
   it('enables telemetry on insights/performance/stability, pauses on rhythm, syncs tps_mode/perf_dim/perf_view, and enforces fail-closed sentinel & resolved credential', async () => {
     const lastTelemetryCall = () => {
       const calls = useMonitoringAnalyticsTelemetryMock.mock.calls;

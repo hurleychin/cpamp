@@ -1,3 +1,6 @@
+import iconAiderDark from '@/assets/icons/aider-dark.svg';
+import iconAider from '@/assets/icons/aider.svg';
+import iconAmp from '@/assets/icons/amp.svg';
 import iconAistudioDark from '@/assets/icons/aistudio-dark.svg';
 import iconAistudio from '@/assets/icons/aistudio.svg';
 import iconAnthropicDark from '@/assets/icons/anthropic-dark.svg';
@@ -10,11 +13,15 @@ import iconBedrock from '@/assets/icons/bedrock.svg';
 import iconCerebras from '@/assets/icons/cerebras.svg';
 import iconCherryStudio from '@/assets/icons/cherry-studio.svg';
 import iconClaude from '@/assets/icons/claude.svg';
+import iconClaudecode from '@/assets/icons/claudecode.svg';
 import iconClineDark from '@/assets/icons/cline-dark.svg';
 import iconCline from '@/assets/icons/cline.svg';
 import iconCloudflare from '@/assets/icons/cloudflare.svg';
+import iconCodebuddy from '@/assets/icons/codebuddy.svg';
 import iconCodex from '@/assets/icons/codex.svg';
 import iconCohere from '@/assets/icons/cohere.svg';
+import iconContinueDark from '@/assets/icons/continue-dark.svg';
+import iconContinue from '@/assets/icons/continue.svg';
 import iconCopilotDark from '@/assets/icons/copilot-dark.svg';
 import iconCopilot from '@/assets/icons/copilot.svg';
 import iconCozeDark from '@/assets/icons/coze-dark.svg';
@@ -25,12 +32,18 @@ import iconDeepinfra from '@/assets/icons/deepinfra.svg';
 import iconDeepseek from '@/assets/icons/deepseek.svg';
 import iconDevinDark from '@/assets/icons/devin-dark.svg';
 import iconDevin from '@/assets/icons/devin.svg';
+import iconDify from '@/assets/icons/dify.svg';
 import iconDoubao from '@/assets/icons/doubao.svg';
+import iconFastgpt from '@/assets/icons/fastgpt.svg';
 import iconFireworks from '@/assets/icons/fireworks.svg';
 import iconGemini from '@/assets/icons/gemini.svg';
+import iconGeminicli from '@/assets/icons/geminicli.svg';
 import iconGithubDark from '@/assets/icons/github-dark.svg';
 import iconGithub from '@/assets/icons/github.svg';
 import iconGlm from '@/assets/icons/glm.svg';
+import iconGo from '@/assets/icons/go.svg';
+import iconGooseDark from '@/assets/icons/goose-dark.svg';
+import iconGoose from '@/assets/icons/goose.svg';
 import iconGrokDark from '@/assets/icons/grok-dark.svg';
 import iconGrok from '@/assets/icons/grok.svg';
 import iconGroqDark from '@/assets/icons/groq-dark.svg';
@@ -39,31 +52,49 @@ import iconHuggingface from '@/assets/icons/huggingface.svg';
 import iconHunyuan from '@/assets/icons/hunyuan.svg';
 import iconIflow from '@/assets/icons/iflow.svg';
 import iconInternlm from '@/assets/icons/internlm.svg';
+import iconJunie from '@/assets/icons/junie.svg';
+import iconKilocodeDark from '@/assets/icons/kilocode-dark.svg';
+import iconKilocode from '@/assets/icons/kilocode.svg';
 import iconKimiDark from '@/assets/icons/kimi-dark.svg';
 import iconKimiLight from '@/assets/icons/kimi-light.svg';
 import iconKiroDark from '@/assets/icons/kiro-dark.svg';
 import iconKiro from '@/assets/icons/kiro.svg';
 import iconLmstudioDark from '@/assets/icons/lmstudio-dark.svg';
 import iconLmstudio from '@/assets/icons/lmstudio.svg';
+import iconLobehub from '@/assets/icons/lobehub.svg';
+import iconLovable from '@/assets/icons/lovable.svg';
+import iconManusDark from '@/assets/icons/manus-dark.svg';
+import iconManus from '@/assets/icons/manus.svg';
 import iconMeta from '@/assets/icons/meta.svg';
 import iconMinimax from '@/assets/icons/minimax.svg';
 import iconMistral from '@/assets/icons/mistral.svg';
 import iconModelscope from '@/assets/icons/modelscope.svg';
+import iconN8n from '@/assets/icons/n8n.svg';
+import iconNodejs from '@/assets/icons/nodejs.svg';
 import iconNovita from '@/assets/icons/novita.svg';
 import iconNvidia from '@/assets/icons/nvidia.svg';
 import iconOllamaDark from '@/assets/icons/ollama-dark.svg';
 import iconOllama from '@/assets/icons/ollama.svg';
+import iconOmp from '@/assets/icons/omp.svg';
 import iconOpenaiDark from '@/assets/icons/openai-dark.svg';
 import iconOpenaiLight from '@/assets/icons/openai-light.svg';
+import iconOpenclaw from '@/assets/icons/openclaw.svg';
 import iconOpencodeDark from '@/assets/icons/opencode-dark.svg';
 import iconOpencode from '@/assets/icons/opencode.svg';
+import iconOpenhands from '@/assets/icons/openhands.svg';
 import iconOpenrouterDark from '@/assets/icons/openrouter-dark.svg';
 import iconOpenrouter from '@/assets/icons/openrouter.svg';
 import iconOpenwebuiDark from '@/assets/icons/openwebui-dark.svg';
 import iconOpenwebui from '@/assets/icons/openwebui.svg';
 import iconPerplexity from '@/assets/icons/perplexity.svg';
+import iconPiDark from '@/assets/icons/pi-dark.svg';
+import iconPi from '@/assets/icons/pi.svg';
 import iconPoe from '@/assets/icons/poe.svg';
+import iconPython from '@/assets/icons/python.svg';
+import iconQoderDark from '@/assets/icons/qoder-dark.svg';
+import iconQoder from '@/assets/icons/qoder.svg';
 import iconQwen from '@/assets/icons/qwen.svg';
+import iconReplit from '@/assets/icons/replit.svg';
 import iconRooDark from '@/assets/icons/roo-dark.svg';
 import iconRoo from '@/assets/icons/roo.svg';
 import iconSambanova from '@/assets/icons/sambanova.svg';
@@ -78,30 +109,52 @@ import iconVercel from '@/assets/icons/vercel.svg';
 import iconVertex from '@/assets/icons/vertex.svg';
 import iconVllm from '@/assets/icons/vllm.svg';
 import iconVolcengine from '@/assets/icons/volcengine.svg';
+import iconVscode from '@/assets/icons/vscode.svg';
 import iconWindsurfDark from '@/assets/icons/windsurf-dark.svg';
 import iconWindsurf from '@/assets/icons/windsurf.svg';
+import iconWorkbuddy from '@/assets/icons/workbuddy.svg';
 import iconXiaomiDark from '@/assets/icons/xiaomi-dark.svg';
 import iconXiaomi from '@/assets/icons/xiaomi.svg';
 import iconYi from '@/assets/icons/yi.svg';
+import iconZedDark from '@/assets/icons/zed-dark.svg';
+import iconZed from '@/assets/icons/zed.svg';
 import iconZenmuxDark from '@/assets/icons/zenmux-dark.svg';
 import iconZenmux from '@/assets/icons/zenmux.svg';
 
 export type AnalyticsEntityIconKind = 'auto' | 'model' | 'provider' | 'credential' | 'client';
 
+const hasWord = (text: string, word: string): boolean =>
+  new RegExp(`(^|[^a-z0-9])${word}([^a-z0-9]|$)`).test(text);
+
 const matchClientIcon = (text: string, isDark: boolean): string | null => {
-  if (text.includes('claude-code') || text.includes('claude code')) return iconClaude;
+  if (
+    text === 'omp' ||
+    text.startsWith('omp/') ||
+    text.startsWith('omp-') ||
+    text.includes('oh-my-pi') ||
+    hasWord(text, 'omp')
+  ) {
+    return iconOmp;
+  }
+  if (text.includes('workbuddy')) return iconWorkbuddy;
+  if (text.includes('codebuddy')) return iconCodebuddy;
+  if (text.includes('claude-code') || text.includes('claude code') || text.includes('claude-cli')) {
+    return iconClaudecode;
+  }
   if (text.includes('codex')) return iconCodex;
-  if (text.includes('gemini-cli') || text.includes('gemini cli')) return iconGemini;
+  if (text.includes('gemini-cli') || text.includes('gemini cli')) return iconGeminicli;
   if (text.includes('cursor')) return isDark ? iconCursorDark : iconCursor;
   if (text.includes('windsurf') || text.includes('codeium')) {
     return isDark ? iconWindsurfDark : iconWindsurf;
   }
-  if (text.includes('roocode') || text.includes('roo-code') || /(^|[^a-z])roo([^a-z]|$)/.test(text)) {
+  if (text.includes('roocode') || text.includes('roo-code') || hasWord(text, 'roo')) {
     return isDark ? iconRooDark : iconRoo;
   }
   if (text.includes('cline')) return isDark ? iconClineDark : iconCline;
   if (text.includes('opencode')) return isDark ? iconOpencodeDark : iconOpencode;
-  if (text.includes('cherry')) return iconCherryStudio;
+  if (text.includes('cherry-studio') || text.includes('cherrystudio') || hasWord(text, 'cherry')) {
+    return iconCherryStudio;
+  }
   if (text.includes('trae')) return iconTrae;
   if (text.includes('kiro')) return isDark ? iconKiroDark : iconKiro;
   if (text.includes('openwebui') || text.includes('open-webui')) {
@@ -109,8 +162,59 @@ const matchClientIcon = (text: string, isDark: boolean): string | null => {
   }
   if (text.includes('copilot')) return isDark ? iconCopilotDark : iconCopilot;
   if (text.includes('devin')) return isDark ? iconDevinDark : iconDevin;
+  if (text.includes('vscode') || text.includes('visual studio code')) return iconVscode;
+  if (hasWord(text, 'aider')) return isDark ? iconAiderDark : iconAider;
+  if (hasWord(text, 'continue')) return isDark ? iconContinueDark : iconContinue;
+  if (hasWord(text, 'zed')) return isDark ? iconZedDark : iconZed;
+  if (hasWord(text, 'amp') || text.includes('sourcegraph-amp')) return iconAmp;
+  if (hasWord(text, 'goose')) return isDark ? iconGooseDark : iconGoose;
+  if (text.includes('kilo-code') || text.includes('kilocode')) {
+    return isDark ? iconKilocodeDark : iconKilocode;
+  }
+  if (text.includes('openhands')) return iconOpenhands;
+  if (text.includes('qoder')) return isDark ? iconQoderDark : iconQoder;
+  if (text.includes('lobe-chat') || text.includes('lobechat') || text.includes('lobehub')) {
+    return iconLobehub;
+  }
+  if (hasWord(text, 'dify')) return iconDify;
+  if (text.includes('fastgpt')) return iconFastgpt;
+  if (hasWord(text, 'n8n')) return iconN8n;
+  if (hasWord(text, 'coze')) return isDark ? iconCozeDark : iconCoze;
+  if (text.includes('openclaw')) return iconOpenclaw;
+  if (hasWord(text, 'manus')) return isDark ? iconManusDark : iconManus;
+  if (text.includes('replit')) return iconReplit;
+  if (text.includes('lovable')) return iconLovable;
+  if (hasWord(text, 'junie')) return iconJunie;
+  if (text.includes('deepseek-harness')) return iconDeepseek;
+  if (text.includes('antigravity')) return iconAntigravity;
+  if (text.includes('kimi-cli') || text.includes('kimi-code')) {
+    return isDark ? iconKimiDark : iconKimiLight;
+  }
+  if (text.includes('qwen-code')) return iconQwen;
+  if (text.includes('minimax-code')) return iconMinimax;
+  if (text.includes('grok-build')) return isDark ? iconGrokDark : iconGrok;
+  if (hasWord(text, 'v0') || text.includes('vercel-ai-sdk')) {
+    return isDark ? iconVercelDark : iconVercel;
+  }
+  if (text.includes('openai-sdk')) return isDark ? iconOpenaiDark : iconOpenaiLight;
+  if (text.includes('anthropic-sdk')) return isDark ? iconAnthropicDark : iconAnthropic;
+  if (text.includes('sdk-python') || text.includes('python-httpx') || text.includes('python-requests')) {
+    return iconPython;
+  }
+  if (text.includes('sdk-js') || text.includes('node-http')) return iconNodejs;
+  if (text.includes('sdk-go') || text.includes('go-http-client') || text.includes('go-resty')) {
+    return iconGo;
+  }
+  if (text === 'pi' || text === 'pi-cli' || text === 'pi-agent') {
+    return isDark ? iconPiDark : iconPi;
+  }
   return null;
 };
+
+// A session can show a client brand only when one client category is known.
+export function resolveSessionClientIcon(clients: readonly string[], theme: 'light' | 'dark'): string | null {
+  return clients.length === 1 ? matchClientIcon(clients[0].trim().toLowerCase(), theme === 'dark') : null;
+}
 
 const matchProviderGatewayIcon = (text: string, isDark: boolean): string | null => {
   if (text.includes('openrouter')) return isDark ? iconOpenrouterDark : iconOpenrouter;
@@ -259,7 +363,12 @@ export function resolveAnalyticsEntityIcon(
     );
   }
 
-  // 'model' or 'auto': match model family first, then gateway/provider, then client
+  if (kind === 'model') {
+    // Never fall back to client icons for models (e.g. a custom model alias named `cursor-custom`).
+    return matchModelFamilyIcon(text, isDark) ?? matchProviderGatewayIcon(text, isDark);
+  }
+
+  // 'auto': match model family first, then gateway/provider, then client
   return (
     matchModelFamilyIcon(text, isDark) ??
     matchProviderGatewayIcon(text, isDark) ??

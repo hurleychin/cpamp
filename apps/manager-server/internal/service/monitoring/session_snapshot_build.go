@@ -1,0 +1,657 @@
+package monitoring
+
+import (
+	"cmp"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/model"
+	usageeventrepo "github.com/seakee/cpa-manager-plus/apps/manager-server/internal/repository/usageevent"
+	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/service/pricing"
+	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/store"
+	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/usage"
+)
+
+type sessionTotals struct {
+	requests, failed, tokens, priced, cacheHit, cacheInput int64
+	cost                                                   float64
+}
+
+func (t *sessionTotals) add(b sessionTotals) {
+	t.requests += b.requests
+	t.failed += b.failed
+	t.tokens += b.tokens
+	t.priced += b.priced
+	t.cacheHit += b.cacheHit
+	t.cacheInput += b.cacheInput
+	t.cost += b.cost
+}
+
+func (t sessionTotals) metrics() SessionMetrics {
+	m := SessionMetrics{Requests: t.requests, FailedRequests: t.failed, TotalTokens: t.tokens, PricedRequests: t.priced}
+	if t.priced > 0 {
+		m.CostUSD = &t.cost
+	}
+	if t.cacheInput > 0 {
+		rate := usage.CacheHitRateFromTotals(t.cacheHit, t.cacheInput)
+		m.CacheHitRate = &rate
+	}
+	return m
+}
+
+type sessionEvidence struct {
+	node                                  *sessionNode
+	timestamp                             int64
+	model, provider, credential, category string
+	metrics                               sessionTotals
+}
+
+type sessionInput struct {
+	truncated  bool
+	incomplete bool
+	retained   int64
+	untrusted  int64
+	events     []sessionEvidence
+	eventBytes int
+	graph      sessionGraph
+}
+
+func newSessionInput(truncated, incomplete bool) *sessionInput {
+	return &sessionInput{
+		truncated:  truncated,
+		incomplete: incomplete,
+		graph:      sessionGraph{nodes: make(map[usageeventrepo.SessionIdentity]*sessionNode)},
+	}
+}
+
+func (in *sessionInput) addEvent(event usageeventrepo.SessionEvent, prices map[string]store.ModelPrice, pricesAvailable bool) error {
+	in.retained++
+	if event.Identity.KeyDigest == "" {
+		in.untrusted++
+		return nil
+	}
+	node, err := in.graph.node(event.Identity)
+	if err != nil {
+		return err
+	}
+	category := usage.NormalizeClientCategory(event.ClientCategory)
+	if category == "" {
+		category = "unknown"
+	}
+	metric := sessionTotals{requests: 1, tokens: event.TotalTokens, cacheHit: event.CacheHitTokens, cacheInput: event.CacheHitInput}
+	if event.Failed {
+		metric.failed = 1
+	}
+	if pricesAvailable {
+		cost, matched := sessionEventCost(event, prices)
+		if matched && !math.IsNaN(cost) && !math.IsInf(cost, 0) {
+			metric.priced = 1
+			metric.cost = cost
+		}
+	}
+	// Model/provider are the normal display dimensions, not billing names,
+	// credential labels, session identifiers, or the client Key digest.
+	modelName := sessionDisplayCandidate(event.AnalyticsModel)
+	provider := sessionDisplayCandidate(event.Provider)
+	credential := event.Credential
+	if credential != "" && provider != "" {
+		credential = provider + "\x00" + credential
+	} else {
+		credential = ""
+	}
+	in.eventBytes += 208 + len(modelName) + len(provider) + len(credential) + len(category)
+	if in.eventBytes+in.graph.bytes > maxSessionInputBytes {
+		return ErrSessionQueryBudget
+	}
+	in.events = append(in.events, sessionEvidence{
+		node: node, timestamp: event.TimestampMS, model: modelName, provider: provider,
+		credential: credential, category: category, metrics: metric,
+	})
+	return nil
+}
+
+const (
+	maxSessionDisplayBytes  = 192
+	sessionDisplayPrefix    = 8
+	maxSessionDisplayProbes = 8_000_000
+)
+
+func sessionDisplayCandidate(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) > maxSessionDisplayBytes {
+		return ""
+	}
+	return value
+}
+
+func sessionDisplaySafe(value string) bool {
+	if usage.ContainsCredential(value) {
+		return false
+	}
+	// Key digests are not display dimensions, even when embedded or belonging
+	// to a Key outside the selected part of the graph.
+	hexRun := 0
+	for i := range len(value) {
+		b := value[i]
+		if b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F' {
+			hexRun++
+			if hexRun == 64 {
+				return false
+			}
+		} else {
+			hexRun = 0
+		}
+	}
+	return true
+}
+
+// sessionDisplayProjection is built from the complete bounded graph, including
+// edge-only and unresolved nodes. Never retain it in the snapshot cache.
+type sessionDisplayProjection struct {
+	ids          map[string]struct{}
+	lengths      map[string][]int
+	shortLengths [sessionDisplayPrefix]bool
+	labels       map[string]string
+	remaining    int
+}
+
+func newSessionDisplayProjection(graph *sessionGraph) *sessionDisplayProjection {
+	p := &sessionDisplayProjection{
+		ids: make(map[string]struct{}), lengths: make(map[string][]int),
+		labels: make(map[string]string), remaining: maxSessionDisplayProbes,
+	}
+	for identity := range graph.nodes {
+		id := strings.ToLower(strings.TrimSpace(identity.SessionID))
+		if len(id) == 0 || len(id) > maxSessionDisplayBytes {
+			continue
+		}
+		if _, seen := p.ids[id]; seen {
+			continue
+		}
+		p.ids[id] = struct{}{}
+		if len(id) >= sessionDisplayPrefix {
+			prefix := id[:sessionDisplayPrefix]
+			if !slices.Contains(p.lengths[prefix], len(id)) {
+				p.lengths[prefix] = append(p.lengths[prefix], len(id))
+			}
+		} else {
+			p.shortLengths[len(id)] = true
+		}
+	}
+	for _, lengths := range p.lengths {
+		slices.Sort(lengths)
+	}
+	return p
+}
+
+func (p *sessionDisplayProjection) label(candidate string) (string, error) {
+	if candidate == "" {
+		return "", nil
+	}
+	if label, seen := p.labels[candidate]; seen {
+		return label, nil
+	}
+	value := strings.ToLower(candidate)
+	if _, exact := p.ids[value]; exact || !sessionDisplaySafe(candidate) {
+		p.labels[candidate] = ""
+		return "", nil
+	}
+	for length, present := range p.shortLengths {
+		if !present {
+			continue
+		}
+		for start := range len(value) - length + 1 {
+			if p.remaining == 0 {
+				return "", ErrSessionQueryBudget
+			}
+			p.remaining--
+			if _, embedded := p.ids[value[start:start+length]]; embedded {
+				p.labels[candidate] = ""
+				return "", nil
+			}
+		}
+	}
+	for start := range len(value) - sessionDisplayPrefix + 1 {
+		for _, length := range p.lengths[value[start:start+sessionDisplayPrefix]] {
+			if start+length > len(value) {
+				break
+			}
+			if p.remaining == 0 {
+				return "", ErrSessionQueryBudget
+			}
+			p.remaining--
+			if _, embedded := p.ids[value[start:start+length]]; embedded {
+				p.labels[candidate] = ""
+				return "", nil
+			}
+		}
+	}
+	p.labels[candidate] = candidate
+	return candidate, nil
+}
+
+func (in *sessionInput) addEdge(edge usageeventrepo.SessionEdge) error {
+	if err := in.graph.add(edge); err != nil {
+		return err
+	}
+	if in.eventBytes+in.graph.bytes > maxSessionInputBytes {
+		return ErrSessionQueryBudget
+	}
+	return nil
+}
+
+// Match the raw analytics cube's billing/analytics/requested price precedence
+// and pricing bands, without grouping unrelated requests before tier selection.
+func sessionEventCost(event usageeventrepo.SessionEvent, prices map[string]store.ModelPrice) (float64, bool) {
+	tokens := pricing.ModelTokens{
+		PricingModel: event.BillingModel, ContextThresholdTokens: model.ModelPriceBaseContextThreshold,
+		InputTokens: event.InputTokens, OutputTokens: event.OutputTokens, ReasoningTokens: event.Reasoning,
+		CachedTokens: event.CachedTokens, CacheReadTokens: event.CacheRead, CacheCreationTokens: event.CacheCreation,
+	}
+	for _, name := range [...]string{event.BillingModel, event.AnalyticsModel, event.RequestedModel} {
+		if price, ok := prices[name]; ok {
+			tokens.PricingModel = name
+			if tier, ok := model.SelectModelPriceContextTier(price, event.InputTokens); ok {
+				tokens.ContextThresholdTokens = tier.ThresholdTokens
+			}
+			break
+		}
+	}
+	if usage.IsLongContextInput(event.InputTokens) {
+		tokens.LongInputTokens = tokens.InputTokens
+		tokens.LongOutputTokens = tokens.OutputTokens
+		tokens.LongCachedTokens = tokens.CachedTokens
+		tokens.LongCacheReadTokens = tokens.CacheReadTokens
+		tokens.LongCacheCreationTokens = tokens.CacheCreationTokens
+	}
+	return pricing.CostForModelCandidatesWithServiceTierMatched([]string{event.BillingModel, event.AnalyticsModel}, event.ServiceTier, tokens, prices)
+}
+
+type sessionRootBuilder struct {
+	root        *sessionNode
+	first, last int64
+	flags       sessionAnomalies
+	nodes       []*sessionNode
+	evidence    []sessionEvidence
+	modelSet    map[string]struct{}
+	categorySet map[string]struct{}
+}
+
+// Use the canonical graph identity, not rank, activity bounds, or a
+// snapshot ticket. Byte lengths frame the fields even for arbitrary IDs.
+func sessionReconcileKey(secret *[32]byte, id usageeventrepo.SessionIdentity) string {
+	mac := hmac.New(sha256.New, secret[:])
+	var length [8]byte
+	for _, part := range [...]string{id.KeyDigest, id.SessionID} {
+		binary.BigEndian.PutUint64(length[:], uint64(len(part)))
+		_, _ = mac.Write(length[:])
+		_, _ = mac.Write([]byte(part))
+	}
+	var sum [sha256.Size]byte
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(sum[:0]))
+}
+
+func assembleSessionSnapshot(ctx context.Context, in *sessionInput, window AnalyticsSessionWindow, sort string, loc *time.Location, reconcileSecret [32]byte) (*sessionSnapshot, error) {
+	order, err := in.graph.resolve(ctx, in.events)
+	if err != nil {
+		return nil, err
+	}
+	roots := make(map[*sessionNode]*sessionRootBuilder)
+	anomalies := make(map[string]int64)
+	if in.untrusted > 0 {
+		anomalies["untrusted_session"] = in.untrusted
+	}
+	var rootMetrics, childMetrics sessionTotals
+	display := newSessionDisplayProjection(&in.graph)
+	for _, event := range in.events {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		node := event.node
+		node.flags.count(anomalies)
+		if node.root == nil {
+			continue
+		}
+		event.model, err = display.label(event.model)
+		if err != nil {
+			return nil, err
+		}
+		event.provider, err = display.label(sessionPublicProvider(event.provider))
+		if err != nil {
+			return nil, err
+		}
+		if node == node.root {
+			rootMetrics.add(event.metrics)
+		} else {
+			childMetrics.add(event.metrics)
+		}
+		root := roots[node.root]
+		if root == nil {
+			root = &sessionRootBuilder{
+				root: node.root, first: event.timestamp,
+				modelSet: make(map[string]struct{}), categorySet: make(map[string]struct{}),
+			}
+			roots[node.root] = root
+		}
+		root.last = event.timestamp // window events arrive in ascending time/row-ID order
+		if event.model != "" {
+			root.modelSet[event.model] = struct{}{}
+		}
+		root.categorySet[event.category] = struct{}{}
+		root.evidence = append(root.evidence, event)
+		node.own.add(event.metrics)
+	}
+	// Count an event exactly once: inclusive totals follow the chosen tree,
+	// never every incoming edge of an otherwise valid convergent DAG.
+	// Resolve contributions in a deterministic sibling order as well, since
+	// floating-point price addition is not associative.
+	slices.SortFunc(order, func(a, b *sessionNode) int {
+		if n := cmp.Compare(a.depth, b.depth); n != 0 {
+			return n
+		}
+		return compareSessionIdentity(a.identity, b.identity)
+	})
+	for i := len(order) - 1; i >= 0; i-- {
+		node := order[i]
+		if node.root == nil {
+			continue
+		}
+		node.inclusive.add(node.own)
+		if node.inclusive.requests == 0 {
+			continue
+		}
+		if node.parent != nil {
+			node.parent.inclusive.add(node.inclusive)
+		}
+		root := roots[node.root]
+		root.nodes = append(root.nodes, node)
+		root.flags |= node.flags
+	}
+	ranked := make([]*sessionRootBuilder, 0, len(roots))
+	for _, root := range roots {
+		ranked = append(ranked, root)
+	}
+	slices.SortFunc(ranked, func(a, b *sessionRootBuilder) int {
+		switch sort {
+		case "requests":
+			if n := cmp.Compare(b.root.inclusive.requests, a.root.inclusive.requests); n != 0 {
+				return n
+			}
+		case "cost":
+			if (a.root.inclusive.priced > 0) != (b.root.inclusive.priced > 0) {
+				if a.root.inclusive.priced > 0 {
+					return -1
+				}
+				return 1
+			}
+			if n := cmp.Compare(b.root.inclusive.cost, a.root.inclusive.cost); n != 0 {
+				return n
+			}
+		}
+		if n := cmp.Compare(b.last, a.last); n != 0 {
+			return n
+		}
+		return compareSessionIdentity(a.root.identity, b.root.identity)
+	})
+	attributed := rootMetrics.requests + childMetrics.requests
+	snapshot := &sessionSnapshot{
+		id: newSessionToken(),
+		result: AnalyticsSessionsResponse{
+			Window: window,
+			Coverage: AnalyticsSessionCoverage{
+				RetainedRequests: in.retained, AttributedRequests: attributed, IsTruncatedByRetention: in.truncated,
+				IsIncomplete: in.incomplete,
+			},
+			Summary: AnalyticsSessionSummary{
+				ActiveRoots: len(ranked), UnattributedRequests: in.retained - attributed,
+				RootMetrics: rootMetrics.metrics(), ChildMetrics: childMetrics.metrics(), Anomalies: anomalies,
+			},
+			Rows: make([]AnalyticsSessionRow, 0, len(ranked)), Total: len(ranked),
+		},
+		roots:   make(map[string]int, len(ranked)),
+		details: make([]sessionRootDetail, 0, len(ranked)),
+		bytes:   1024,
+		events:  int(attributed),
+	}
+	for i, root := range ranked {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := snapshot.appendRoot(ctx, root, i, loc, sessionReconcileKey(&reconcileSecret, root.root.identity)); err != nil {
+			return nil, err
+		}
+	}
+	return snapshot, nil
+}
+
+func orderSessionTreeDFS(root *sessionNode, nodes []*sessionNode) []*sessionNode {
+	if len(nodes) <= 1 {
+		return nodes
+	}
+	// The resolved tree has one parent per non-root node. Preserve sibling order.
+	children := make(map[*sessionNode][]*sessionNode)
+	for _, node := range nodes {
+		if node.parent != nil {
+			children[node.parent] = append(children[node.parent], node)
+		}
+	}
+	ordered := nodes[:0]
+	pending := []*sessionNode{root}
+	for len(pending) > 0 {
+		last := len(pending) - 1
+		node := pending[last]
+		pending = pending[:last]
+		ordered = append(ordered, node)
+		list := children[node]
+		for i := len(list) - 1; i >= 0; i-- {
+			pending = append(pending, list[i])
+		}
+	}
+	return ordered
+}
+
+func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuilder, index int, loc *time.Location, reconcileKey string) error {
+	window := s.result.Window
+	// Order nodes deterministically in DFS pre-order so children stay grouped directly under their parent.
+	slices.Reverse(root.nodes)
+	root.nodes = orderSessionTreeDFS(root.root, root.nodes)
+	label := fmt.Sprintf("Session %d", index+1)
+	for _, node := range root.nodes {
+		node.ref = s.id + "." + newSessionToken()
+	}
+	row := AnalyticsSessionRow{
+		Ref: root.root.ref, ReconcileKey: reconcileKey, Label: label, FirstMS: root.first, LastMS: root.last, ChildCount: len(root.nodes) - 1,
+		ClientCategories: sessionSortedSet(root.categorySet), Models: sessionSortedSet(root.modelSet),
+		Own: root.root.own.metrics(), Inclusive: root.root.inclusive.metrics(), Anomalies: root.flags.names(),
+	}
+	// Reserve for the retained DTOs, maps and every possible pagination
+	// cursor before publishing. Labels and payloads are bounded independently.
+	s.bytes += 1024 + len(reconcileKey) + len(root.nodes)*576 + len(root.evidence)*640
+	for _, modelName := range row.Models {
+		s.bytes += len(modelName) + 32
+	}
+	if s.bytes > maxSessionSnapshotBytes {
+		return ErrSessionQueryBudget
+	}
+	detail := sessionRootDetail{
+		nodes:    make([]AnalyticsSessionNode, 0, len(root.nodes)),
+		requests: make([]AnalyticsSessionRequestRow, len(root.evidence)),
+	}
+	nodeLabels := make(map[*sessionNode]string, len(root.nodes))
+	for i, node := range root.nodes {
+		view := AnalyticsSessionNode{
+			Ref: node.ref, Label: label, Depth: node.depth,
+			Own: node.own.metrics(), Inclusive: node.inclusive.metrics(), Anomalies: node.flags.names(),
+		}
+		if node.parent != nil {
+			view.ParentRef = new(node.parent.ref)
+			view.Label = fmt.Sprintf("Sub-session %d", i)
+		}
+		nodeLabels[node] = view.Label
+		detail.nodes = append(detail.nodes, view)
+	}
+	type bucket struct{ from, to int64 }
+	buckets := make(map[bucket]sessionTotals)
+	models := make(map[string]sessionTotals)
+	credentials := make(map[string]sessionTotals)
+	credentialProviders := make(map[string]string)
+	bucketMS := sessionTimelineBucketSizeMS(root.last - root.first)
+	detail.bucketMS = bucketMS
+	// Retain only display-safe evidence. The graph, raw IDs/digests and
+	// credential grouping keys are never stored in the page cache.
+	for i, e := range root.evidence {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.bytes += len(e.model) + len(e.provider)
+		from, to := sessionTimelineBucket(e.timestamp, bucketMS, window, loc)
+		key := bucket{from, to}
+		value := buckets[key]
+		value.add(e.metrics)
+		buckets[key] = value
+		for _, group := range [...]struct {
+			id string
+			by map[string]sessionTotals
+		}{{e.model, models}, {e.credential, credentials}} {
+			value := group.by[group.id]
+			value.add(e.metrics)
+			group.by[group.id] = value
+		}
+		if e.credential != "" && e.provider != "" {
+			if _, exists := credentialProviders[e.credential]; !exists {
+				credentialProviders[e.credential] = e.provider
+			}
+		}
+		eventMetrics := e.metrics.metrics()
+		var nodeRef, nodeLabel string
+		if e.node != nil {
+			nodeRef = e.node.ref
+			nodeLabel = nodeLabels[e.node]
+		}
+		detail.requests[len(root.evidence)-1-i] = AnalyticsSessionRequestRow{
+			Ref: newSessionToken(), TimestampMS: e.timestamp, Model: e.model, Provider: e.provider,
+			NodeRef: nodeRef, NodeLabel: nodeLabel, IsRoot: e.node == root.root,
+			Failed: e.metrics.failed != 0, TotalTokens: e.metrics.tokens,
+			CostUSD: eventMetrics.CostUSD, CacheHitRate: eventMetrics.CacheHitRate,
+		}
+	}
+	s.bytes += 384 * (len(buckets) + len(models) + len(credentials))
+	if s.bytes > maxSessionSnapshotBytes {
+		return ErrSessionQueryBudget
+	}
+	for key, totals := range buckets {
+		detail.timeline = append(detail.timeline, AnalyticsSessionTimelineRow{FromMS: key.from, ToMS: key.to, Metrics: totals.metrics()})
+	}
+	slices.SortFunc(detail.timeline, func(a, b AnalyticsSessionTimelineRow) int {
+		if n := cmp.Compare(a.FromMS, b.FromMS); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.ToMS, b.ToMS)
+	})
+	detail.composition = appendSessionComposition(detail.composition, "model", models, nil)
+	detail.composition = appendSessionComposition(detail.composition, "credential", credentials, credentialProviders)
+	s.roots[row.Ref] = index
+	s.result.Rows = append(s.result.Rows, row)
+	s.details = append(s.details, detail)
+	return nil
+}
+
+func sessionSortedSet(set map[string]struct{}) []string {
+	out := make([]string, 0, len(set))
+	for value := range set {
+		out = append(out, value)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Provider is an open-text ingestion field. Only public category names leave the snapshot builder;
+// the original provider remains part of the internal credential grouping key.
+func sessionPublicProvider(value string) string {
+	switch value := strings.ToLower(strings.TrimSpace(value)); value {
+	case "anthropic", "antigravity", "claude", "codex", "copilot", "deepseek", "gemini", "gemini-cli",
+		"github-copilot", "google", "iflow", "interactions", "kimi", "openai", "openai-compatibility", "openrouter",
+		"qwen", "vertex", "vertex-ai", "workbuddy", "workbuddy-ai-provider", "workbuddy-provider", "xai":
+		return value
+	default:
+		return ""
+	}
+}
+
+func appendSessionComposition(out []AnalyticsSessionCompositionRow, dimension string, totals map[string]sessionTotals, providers map[string]string) []AnalyticsSessionCompositionRow {
+	keys := make([]string, 0, len(totals))
+	for key := range totals {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b string) int {
+		if n := cmp.Compare(totals[b].requests, totals[a].requests); n != 0 {
+			return n
+		}
+		return strings.Compare(a, b)
+	})
+	var credentialNumber int
+	for _, key := range keys {
+		label := key
+		provider := ""
+		switch {
+		case key == "":
+			label = "—"
+		case dimension == "credential":
+			credentialNumber++
+			label = fmt.Sprintf("Credential %d", credentialNumber)
+			if providers != nil {
+				provider = providers[key]
+			}
+		}
+		out = append(out, AnalyticsSessionCompositionRow{Dimension: dimension, Label: label, Provider: provider, Metrics: totals[key].metrics()})
+	}
+	return out
+}
+
+func sessionTimelineBucketSizeMS(spanMS int64) int64 {
+	switch {
+	case spanMS <= 2*60*1000:
+		return 10 * 1000
+	case spanMS <= 15*60*1000:
+		return 60 * 1000
+	case spanMS <= 2*cubeHourMS:
+		return 5 * 60 * 1000
+	case spanMS <= 12*cubeHourMS:
+		return 30 * 60 * 1000
+	case spanMS <= 72*cubeHourMS:
+		return cubeHourMS
+	default:
+		return 0 // civil day
+	}
+}
+
+func sessionTimelineBucket(timestamp, bucketMS int64, window AnalyticsSessionWindow, loc *time.Location) (int64, int64) {
+	tm := time.UnixMilli(timestamp).In(loc)
+	if bucketMS == 0 {
+		from := cubeBucketMS(timestamp, cubeGranularityDay, loc)
+		// Compute from the event's civil date rather than adding 24 hours across DST.
+		to := time.Date(tm.Year(), tm.Month(), tm.Day()+1, 0, 0, 0, 0, loc).UnixMilli()
+		return max(window.FromMS, from), min(window.ToMS, to)
+	}
+	_, offset := tm.Zone()
+	localMS := timestamp + int64(offset)*1000
+	from := timestamp - (localMS%bucketMS+bucketMS)%bucketMS
+	to := from + bucketMS
+	// Split offset transitions within a local bucket, including 30-minute DST.
+	zoneFrom, zoneTo := tm.ZoneBounds()
+	if !zoneFrom.IsZero() {
+		from = max(from, zoneFrom.UnixMilli())
+	}
+	if !zoneTo.IsZero() {
+		to = min(to, zoneTo.UnixMilli())
+	}
+	return max(window.FromMS, from), min(window.ToMS, to)
+}
