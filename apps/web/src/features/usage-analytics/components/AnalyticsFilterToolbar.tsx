@@ -15,6 +15,7 @@ import {
   IconX,
 } from '@/components/ui/icons';
 import { UsageTimeRangeControl } from '@/components/usage/UsageTimeRangeControl';
+import type { AnalyticsTpsMode } from '@/services/api/usageService';
 import type { UseUsageAnalyticsReturn } from '../hooks/useUsageAnalytics';
 import {
   type StableUsageOptionCache,
@@ -504,6 +505,32 @@ export function AnalyticsFilterToolbar({
               <IconChartLine size={15} />
               {t('usage_analytics.compare_toggle')}
             </Button>
+          ) : null}
+          {usage.activeTab === 'performance' ? (
+            <div
+              className={styles.tpsModeControl}
+              title={t(
+                (usage.telemetryData?.tps_mode ?? usage.tpsMode) === 'include_ttft'
+                  ? 'usage_analytics.telemetry_tps_scope_include_ttft'
+                  : 'usage_analytics.telemetry_tps_scope_exclude_ttft'
+              )}
+              data-testid="telemetry-tps-mode-control"
+            >
+              <SegmentedTabs<AnalyticsTpsMode>
+                items={[
+                  { id: 'include_ttft', label: t('usage_analytics.telemetry_tps_include_ttft') },
+                  { id: 'exclude_ttft', label: t('usage_analytics.telemetry_tps_exclude_ttft') },
+                ]}
+                activeTab={usage.tpsMode}
+                ariaLabel={t('usage_analytics.telemetry_tps_mode_label')}
+                onChange={usage.setTpsMode}
+                variant="joined"
+                responsiveFullWidth={false}
+                roleMode="group"
+                idBase="perf-tps-mode"
+                className={styles.tpsModeTabs}
+              />
+            </div>
           ) : null}
           <Button
             variant="secondary"

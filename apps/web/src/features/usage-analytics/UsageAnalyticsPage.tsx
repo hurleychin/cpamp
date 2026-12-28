@@ -332,20 +332,6 @@ function UsageAnalyticsPageInner() {
             .join(' ')}
           aria-busy={(usage.activeTab !== 'sessions' && usage.isTransitioning) || undefined}
         >
-          {usage.activeTab !== 'sessions' && usage.isTransitioning ? (
-            <div
-              className={styles.transitionProgressOverlay}
-              role="status"
-              aria-live="polite"
-              data-testid="usage-analytics-transitioning-indicator"
-            >
-              <div className={styles.transitionShimmerBar} aria-hidden="true" />
-              <span className={styles.transitionHintPill}>
-                {t('usage_analytics.transitioning_hint')}
-              </span>
-            </div>
-          ) : null}
-
           <div className={styles.tabViewportContent}>
             {usage.activeTab === 'insights' ? (
               <InsightsTab usage={usage} onInspectEntity={setInspectedEntity} />

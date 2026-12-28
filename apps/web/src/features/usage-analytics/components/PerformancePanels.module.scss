@@ -27,13 +27,6 @@
   }
 }
 
-.compactCoverageRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
 .scatterControlGroup {
   display: inline-flex;
   flex-wrap: wrap;
@@ -170,10 +163,19 @@ tr:hover .matrixDrillTrigger:not(:disabled) {
 
 @media (max-width: 640px) {
   .modelGroupHeaderInner {
-    max-width: calc(100vw - 56px);
+    max-width: calc(100vw - 96px);
+    padding-right: 4px;
+  }
+
+  .modelGroupMeta {
+    white-space: normal;
+  }
+
+  .miniGaugeCell {
+    min-width: 112px;
+    max-width: 148px;
   }
 }
-
 .modelGroupHeaderLead {
   display: inline-flex;
   flex-wrap: wrap;
@@ -812,26 +814,111 @@ td.successRateGood {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 6px;
-  max-width: 220px;
+  gap: 5px 6px;
+  max-width: 300px;
 }
 
-.reasonCodeDanger {
-  color: var(--danger-color);
+.reasonChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-xs);
+  background: var(--surface-subtle);
   font-family: var(--font-mono);
   font-size: 11px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.reasonChipDot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--app-radius-pill);
+  flex-shrink: 0;
+}
+
+.reasonChipCode {
   font-weight: 600;
-  white-space: nowrap;
 }
 
-.reasonCodeWarn {
-  color: color-mix(in srgb, var(--data-badge-warning-text) 65%, var(--text-primary));
-  font-family: var(--font-mono);
-  font-size: 11px;
+.reasonChipCount {
+  color: var(--text-secondary);
   font-weight: 500;
-  white-space: nowrap;
 }
 
+.reasonChipDanger {
+  border-color: color-mix(in srgb, var(--danger-color) 28%, transparent);
+  background: color-mix(in srgb, var(--danger-color) 9%, transparent);
+
+  .reasonChipDot {
+    background: var(--status-graphic-danger);
+  }
+
+  .reasonChipCode {
+    color: var(--danger-color);
+  }
+}
+
+.reasonChipWarn {
+  border-color: color-mix(in srgb, var(--status-graphic-warning) 32%, transparent);
+  background: color-mix(in srgb, var(--status-graphic-warning) 10%, transparent);
+
+  .reasonChipDot {
+    background: var(--status-graphic-warning);
+  }
+
+  .reasonChipCode {
+    color: color-mix(in srgb, var(--data-badge-warning-text) 78%, var(--text-primary));
+  }
+}
+
+.reasonChipCanceled {
+  border-color: color-mix(in srgb, var(--data-cyan-base) 30%, transparent);
+  background: color-mix(in srgb, var(--data-cyan-base) 9%, transparent);
+
+  .reasonChipDot {
+    background: var(--data-cyan-base);
+  }
+
+  .reasonChipCode {
+    color: var(--text-primary);
+  }
+}
+
+.reasonChipNeutral {
+  border-color: var(--border-secondary);
+  background: var(--surface-subtle);
+
+  .reasonChipDot {
+    background: var(--text-tertiary);
+  }
+
+  .reasonChipCode {
+    color: var(--text-primary);
+  }
+}
+
+.reasonChipOverflow {
+  padding: 2px 6px;
+  color: var(--text-secondary);
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+
+  &:hover {
+    border-color: var(--border-primary);
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--primary-text);
+    outline-offset: 1px;
+  }
+}
 .colLatestTime {
   white-space: nowrap;
   font-size: 11px;

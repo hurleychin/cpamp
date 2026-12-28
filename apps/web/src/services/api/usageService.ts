@@ -2485,6 +2485,7 @@ export interface AnalyticsCubePricing {
   priced_ratio: number;
   historical_banding_partial: boolean;
   degraded_reason?: string;
+  cache_sim_unavailable_reason?: 'budget_exceeded' | 'archive_coverage' | 'key_limit' | string;
 }
 
 export interface AnalyticsCubeComparisonSeriesPoint {

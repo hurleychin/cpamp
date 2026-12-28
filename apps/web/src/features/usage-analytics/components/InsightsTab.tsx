@@ -22,6 +22,11 @@ import {
   type CostAttributionDimension,
 } from '../model/costAttribution';
 import { resolveCredentialMetadata } from '../model/filters';
+import {
+  downsampleSparklineAdditive,
+  downsampleSparklineWeightedAvg,
+  type WeightedSparklineSample,
+} from '../model/sparkline';
 import { EntityBreakdownWorkbench } from './EntityBreakdownWorkbench';
 import type { EntityDrawerTarget } from './EntityDetailDrawer';
 import { HeadlineMetricTiles } from './HeadlineMetricTiles';
@@ -226,43 +231,44 @@ export function InsightsTab({ usage, onInspectEntity }: InsightsTabProps) {
       usage.trendSeries.buckets.length >= 2
         ? usage.trendSeries.buckets
         : Array.from(byBucket.keys()).sort((a, b) => a - b);
-    const costSeries: Array<number | null> = [];
-    const tokenSeries: Array<number | null> = [];
-    const callSeries: Array<number | null> = [];
-    const latencySeries: Array<number | null> = [];
+    const costRaw: Array<number | null> = [];
+    const tokenRaw: Array<number | null> = [];
+    const callRaw: Array<number | null> = [];
+    const latencySamplesRaw: WeightedSparklineSample[] = [];
     let minMs = Infinity;
     let maxMs = -Infinity;
     let bucketCount = 0;
     for (const bucketMs of timeline) {
       const entry = byBucket.get(bucketMs);
-      costSeries.push(entry ? entry.cost : 0);
-      tokenSeries.push(entry ? entry.tokens : 0);
-      callSeries.push(entry ? entry.calls : 0);
+      costRaw.push(entry ? entry.cost : 0);
+      tokenRaw.push(entry ? entry.tokens : 0);
+      callRaw.push(entry ? entry.calls : 0);
       if (entry && entry.latSamples > 0) {
         const avg = entry.latSum / entry.latSamples;
         if (Number.isFinite(avg)) {
-          latencySeries.push(avg);
+          latencySamplesRaw.push({ sum: entry.latSum, weight: entry.latSamples });
           bucketCount += 1;
           if (avg < minMs) minMs = avg;
           if (avg > maxMs) maxMs = avg;
         } else {
-          latencySeries.push(null);
+          latencySamplesRaw.push({ sum: 0, weight: 0 });
         }
       } else {
-        latencySeries.push(null);
+        latencySamplesRaw.push({ sum: 0, weight: 0 });
       }
     }
     const range =
       bucketCount > 0 && Number.isFinite(minMs) && Number.isFinite(maxMs)
         ? { minMs, maxMs, bucketCount }
         : null;
+    const SPARKLINE_MAX_BINS = 28;
     return {
       latencyBucketRange: range,
       headlineSparklines: {
-        cost: costSeries,
-        tokens: tokenSeries,
-        calls: callSeries,
-        latency: latencySeries,
+        cost: downsampleSparklineAdditive(costRaw, SPARKLINE_MAX_BINS),
+        tokens: downsampleSparklineAdditive(tokenRaw, SPARKLINE_MAX_BINS),
+        calls: downsampleSparklineAdditive(callRaw, SPARKLINE_MAX_BINS),
+        latency: downsampleSparklineWeightedAvg(latencySamplesRaw, SPARKLINE_MAX_BINS),
       },
     };
   }, [usage.anatomyScope, usage.filteredCubeRows, usage.trendSeries.buckets]);

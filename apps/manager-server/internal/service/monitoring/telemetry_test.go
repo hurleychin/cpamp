@@ -36,7 +36,7 @@ func TestAnalyticsTelemetryEmptyResponseSerializesNonNullArrays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AnalyticsTelemetry empty: %v", err)
 	}
-	if resp.TPSMode != TelemetryTPSModeExcludeTTFT || resp.Dimension != TelemetryDimensionModel {
+	if resp.TPSMode != TelemetryTPSModeIncludeTTFT || resp.Dimension != TelemetryDimensionModel {
 		t.Fatalf("defaults = (tps_mode=%q, dim=%q)", resp.TPSMode, resp.Dimension)
 	}
 	if resp.Window.Granularity != cubeGranularityHour || resp.Window.RequestedGranularity != cubeGranularityAuto {

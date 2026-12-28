@@ -822,10 +822,10 @@ func normalizeTelemetryGranularity(input string) string {
 
 func normalizeTelemetryTPSMode(input string) string {
 	switch strings.ToLower(strings.TrimSpace(input)) {
-	case TelemetryTPSModeIncludeTTFT:
-		return TelemetryTPSModeIncludeTTFT
-	default:
+	case TelemetryTPSModeExcludeTTFT:
 		return TelemetryTPSModeExcludeTTFT
+	default:
+		return TelemetryTPSModeIncludeTTFT
 	}
 }
 

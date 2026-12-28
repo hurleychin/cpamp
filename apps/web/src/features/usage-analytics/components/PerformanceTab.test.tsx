@@ -487,11 +487,13 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     });
 
     const banner = renderer.root.findByProps({ 'data-testid': 'telemetry-coverage-banner' });
-    expect(getText(banner)).toContain('usage_analytics.telemetry_sampled_badge');
+    expect(getText(banner)).not.toContain('usage_analytics.telemetry_sampled_badge');
     expect(getText(banner)).toContain('320');
     expect(getText(banner)).toContain('500');
     expect(getText(banner)).not.toContain('telemetry_missing_response_model_notice');
-
+    // Bounded-reservoir sampling note lives quietly inside the sampled KPI tile tooltip rather than a top yellow pill
+    const latencyTile = renderer.root.findByProps({ 'data-testid': 'telemetry-summary-latency' });
+    expect(latencyTile.props.title).toContain('usage_analytics.telemetry_sampled_tooltip_note');
     // Floating dimension bar removed; MatrixPanel hosts 4-way switcher
     expect(renderer.root.findAllByProps({ 'data-testid': 'telemetry-dimension-bar' })).toHaveLength(0);
     const chartPanel = renderer.root.findByProps({ 'data-testid': 'performance-telemetry-chart-panel' });
@@ -590,12 +592,20 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
       renderer = create(<PerformanceTab usage={usageTimeline} />);
     });
 
+    const kpiGridTimeline = renderer.root.findByProps({
+      'data-testid': 'telemetry-kpi-grid',
+    });
     const chartPanelTimeline = renderer.root.findByProps({
       'data-testid': 'performance-telemetry-chart-panel',
     });
+    // TPS mode toggle now lives in the shared top filter toolbar actions (not inside KPI tiles, chart header, or an extra strip)
+    expect(renderer.root.findAllByProps({ 'data-testid': 'telemetry-top-control-bar' })).toHaveLength(0);
+    expect(
+      kpiGridTimeline.findAllByProps({ 'aria-label': 'usage_analytics.telemetry_tps_mode_label' })
+    ).toHaveLength(0);
     expect(
       chartPanelTimeline.findAllByProps({ 'aria-label': 'usage_analytics.telemetry_tps_mode_label' })
-    ).toHaveLength(1);
+    ).toHaveLength(0);
     expect(chartPanelTimeline.findAllByProps({ 'data-testid': 'scatter-scale-tabs' })).toHaveLength(
       0
     );
@@ -606,48 +616,55 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     const dualChart = renderer.root
       .findByProps({ 'data-testid': 'performance-chart-tps' })
       .findByType(EChartsView);
-    // Dual-track layout: 2 grids + linked crosshair + 2 xAxes + 3 yAxes
+    // Dual-track layout: 2 grids + linked crosshair + 2 xAxes + 4 yAxes (latency, tps, calls, bottom failure density)
     expect(dualChart.props.option.grid).toHaveLength(2);
     expect(dualChart.props.option.axisPointer.link).toEqual([{ xAxisIndex: 'all' }]);
     expect(dualChart.props.option.xAxis).toHaveLength(2);
-    expect(dualChart.props.option.yAxis).toHaveLength(3);
+    expect(dualChart.props.option.yAxis).toHaveLength(4);
     expect(dualChart.props.option.yAxis[0].min).toBe(0);
     expect(dualChart.props.option.yAxis[1].min).toBe(0);
     // Per-track titles & legends prevent cross-track clutter
     expect(dualChart.props.option.title).toHaveLength(2);
     expect(dualChart.props.option.legend).toHaveLength(2);
-    // Top track: TTFT wait + Generation stacked bars + elevated Failure Spike marker
+    // Top track: Total Latency + TTFT lines + bottom failure-density micro-bars + single worst-failure anchor
     // Bottom track: Requests load bars + Stream TPS area curve
-    const seriesByName = (name: string) =>
-      dualChart.props.option.series.find((s: { name: string }) => s.name === name);
+    const seriesByName = (name: string, type?: string) =>
+      dualChart.props.option.series.find(
+        (s: { name: string; type?: string }) => s.name === name && (!type || s.type === type)
+      );
+    const totalLatSeries = seriesByName('usage_analytics.telemetry_series_total_latency');
     const ttftSeries = seriesByName('usage_analytics.telemetry_series_ttft_wait');
-    const genSeries = seriesByName('usage_analytics.telemetry_series_generation');
-    const failedSeries = seriesByName('usage_analytics.telemetry_series_failed_spike');
+    const failedBarSeries = seriesByName('usage_analytics.telemetry_series_failed_spike', 'bar');
+    const worstFailSeries = seriesByName('usage_analytics.telemetry_series_failed_spike', 'scatter');
     const callsSeries = seriesByName('usage_analytics.telemetry_series_calls_load');
     const tpsSeries = seriesByName('usage_analytics.telemetry_series_tps_line');
 
-    expect(ttftSeries.stack).toBe('latency-breakdown');
-    expect(ttftSeries.data).toEqual([175, null]);
-    expect(genSeries.stack).toBe('latency-breakdown');
-    expect(genSeries.data).toEqual([405, null]);
-    expect(failedSeries.symbol).toBe('circle');
-    expect(failedSeries.data[0].failed).toBe(5);
+    expect(totalLatSeries.type).toBe('line');
+    expect(totalLatSeries.stack).toBeUndefined();
+    expect(totalLatSeries.data).toEqual([{ value: 580, symbolSize: 6 }, null]);
+    expect(ttftSeries.type).toBe('line');
+    expect(ttftSeries.stack).toBeUndefined();
+    expect(ttftSeries.data).toEqual([{ value: 175, symbolSize: 6 }, null]);
+    expect(failedBarSeries.type).toBe('bar');
+    expect(failedBarSeries.data).toEqual([5, 3]);
+    expect(worstFailSeries.type).toBe('scatter');
+    expect(worstFailSeries.data[0].failed).toBe(5);
+    expect(worstFailSeries.data[0].label.show).toBe(true);
     expect(callsSeries.data).toEqual([60, 40]);
     expect(tpsSeries.connectNulls).toBe(false);
     expect(tpsSeries.showSymbol).toBe(true);
     expect(tpsSeries.data).toEqual([{ value: 48.0, symbolSize: 7 }, null]);
 
-    // Unified synchronized tooltip reports TTFT, Total Latency (with generation breakdown), TPS min/avg/max, and calls
+    // Unified synchronized tooltip reports TTFT, Total Latency (without cross-sample subtraction), TPS min/avg/max, and calls
     const lineFormatter = dualChart.props.option.tooltip.formatter as (raw: unknown) => string;
     const lineTooltipHtml = lineFormatter([{ axisValueLabel: '10:00', dataIndex: 0, value: 48.0 }]);
     expect(lineTooltipHtml).toContain('175ms');
     expect(lineTooltipHtml).toContain('580ms');
-    expect(lineTooltipHtml).toContain('405ms');
+    expect(lineTooltipHtml).not.toContain('405ms');
     expect(lineTooltipHtml).toContain('48.0 tok/s');
     expect(lineTooltipHtml).toContain('24.0');
     expect(lineTooltipHtml).toContain('84.0');
     expect(lineTooltipHtml).toContain('60');
-
     // Scatter view: clicking a summary strip cell while in scatter switches back to timeline, and scatter keeps a unified summary bar for equal height
     const usageScatter = createMockUsage(telemetry, { perfView: 'scatter' });
     act(() => {
@@ -1221,8 +1238,8 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
       .findByType(EChartsView);
     expect(legacyChart.props.option.legend).toHaveLength(2);
     expect(legacyChart.props.option.legend[0].data).toEqual([
+      'usage_analytics.telemetry_series_total_latency (P50)',
       'usage_analytics.telemetry_series_ttft_wait (P50)',
-      'usage_analytics.telemetry_series_generation (P50)',
     ]);
     expect(legacyChart.props.option.legend[1].data).toEqual([
       'usage_analytics.telemetry_series_tps_line (P50)',
@@ -1667,5 +1684,73 @@ describe('PerformanceTab phase-3 telemetry workspace', () => {
     expect(
       renderer.root.findByProps({ 'data-testid': 'performance-chart-tps' })
     ).toBeDefined();
+  });
+
+  it('labels only the single worst failure bucket, places min-TPS callout above the curve, and avoids nested buttons in scatter TPS summary tile', () => {
+    const noisyBuckets = [0, 1, 2, 3].map((idx) => ({
+      bucket_ms: BASE_MS + idx * 3_600_000,
+      calls: 100,
+      failed_calls: idx === 2 ? 15 : 5,
+      latency_min_ms: 200,
+      latency_avg_ms: idx === 1 ? 1800 : 800 + idx * 100,
+      latency_max_ms: 2500,
+      latency_p50_ms: idx === 1 ? 1700 : 750 + idx * 100,
+      latency_p95_ms: 2300,
+      ttft_min_ms: 80,
+      ttft_avg_ms: 200,
+      ttft_max_ms: 400,
+      ttft_p50_ms: 190,
+      ttft_p95_ms: 360,
+      tps_min: 10,
+      tps_avg: idx === 3 ? 12.0 : 50.0,
+      tps_max: 80,
+      tps_p50: idx === 3 ? 12.0 : 50.0,
+      tps_p95: 76,
+      rate_limit_429: 0,
+      upstream_5xx: idx === 2 ? 15 : 5,
+      stream_truncated: 0,
+      force_cooldown: 0,
+      client_canceled_499: 0,
+      other_failed: 0,
+    }));
+    const telemetry = createTelemetryResponse({ buckets: noisyBuckets });
+    const usage = createMockUsage(telemetry, { perfView: 'tps' });
+
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<PerformanceTab usage={usage} />);
+    });
+
+    const dualChart = renderer.root
+      .findByProps({ 'data-testid': 'performance-chart-tps' })
+      .findByType(EChartsView);
+    const failedBarSeries = dualChart.props.option.series.find(
+      (s: { name: string; type?: string }) =>
+        s.name === 'usage_analytics.telemetry_series_failed_spike' && s.type === 'bar'
+    );
+    const worstFailSeries = dualChart.props.option.series.find(
+      (s: { name: string; type?: string }) =>
+        s.name === 'usage_analytics.telemetry_series_failed_spike' && s.type === 'scatter'
+    );
+    expect(failedBarSeries.type).toBe('bar');
+    expect(failedBarSeries.data.filter(Boolean)).toHaveLength(4);
+    const worstFailPoints = worstFailSeries.data.filter(Boolean);
+    expect(worstFailPoints).toHaveLength(1);
+    expect(worstFailPoints[0].failed).toBe(15);
+    expect(worstFailPoints[0].label.show).toBe(true);
+
+    const tpsSeries = dualChart.props.option.series.find(
+      (s: { name: string }) => s.name === 'usage_analytics.telemetry_series_tps_line'
+    );
+    expect(tpsSeries.data[3].label.show).toBe(true);
+    expect(tpsSeries.data[3].label.position).toBe('top');
+
+    // In scatter view, summary tiles are clean single buttons (no nested <button>).
+    const scatterUsage = createMockUsage(telemetry, { perfView: 'scatter', tpsMode: 'include_ttft' });
+    act(() => {
+      renderer.update(<PerformanceTab usage={scatterUsage} />);
+    });
+    const tpsTile = renderer.root.findByProps({ 'data-testid': 'telemetry-summary-tps' });
+    expect(tpsTile.type).toBe('button');
   });
 });

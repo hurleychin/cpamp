@@ -97,12 +97,13 @@ type AnalyticsCubeWindow struct {
 }
 
 type AnalyticsCubePricing struct {
-	PricingUnavailable       bool    `json:"pricing_unavailable"`
-	PricedRequests           int64   `json:"priced_requests"`
-	TotalRequests            int64   `json:"total_requests"`
-	PricedRatio              float64 `json:"priced_ratio"`
-	HistoricalBandingPartial bool    `json:"historical_banding_partial"`
-	DegradedReason           string  `json:"degraded_reason,omitempty"`
+	PricingUnavailable        bool    `json:"pricing_unavailable"`
+	PricedRequests            int64   `json:"priced_requests"`
+	TotalRequests             int64   `json:"total_requests"`
+	PricedRatio               float64 `json:"priced_ratio"`
+	HistoricalBandingPartial  bool    `json:"historical_banding_partial"`
+	DegradedReason            string  `json:"degraded_reason,omitempty"`
+	CacheSimUnavailableReason string  `json:"cache_sim_unavailable_reason,omitempty"`
 }
 
 type AnalyticsCubeDims struct {
@@ -449,11 +450,12 @@ func (s *Service) loadCubeWindow(
 	}
 
 	var (
-		source                   string
-		sourceRows               []usagecube.Row
-		cubeCoverage             usagecube.Coverage
-		historicalBandingPartial bool
-		partialEdgeAggregated    bool
+		source                    string
+		sourceRows                []usagecube.Row
+		cubeCoverage              usagecube.Coverage
+		historicalBandingPartial  bool
+		partialEdgeAggregated     bool
+		cacheSimUnavailableReason string
 	)
 	effectiveRange := cubeTimeRange{fromMS: fromMS, toMS: toMS}
 
@@ -494,6 +496,7 @@ func (s *Service) loadCubeWindow(
 				if !summaryOnly && !pricingUnavailableBySnapshot && len(sourceRows) > 0 {
 					hasUnverifiedCubeRows := false
 					if rawCoverage.Incomplete || (rawCoverage.RawDeletedEventCount > 0 && (rawCoverage.MinDeletedTimestampMS <= 0 || rawCoverage.MaxDeletedTimestampMS <= 0)) {
+						cacheSimUnavailableReason = "archive_coverage"
 						for i := range sourceRows {
 							sourceRows[i].HasInvalidCacheSimEvent = true
 						}
@@ -503,6 +506,9 @@ func (s *Service) loadCubeWindow(
 							bucketEnd := bucketStart + cubeHourMS
 							if bucketStart <= rawCoverage.MaxDeletedTimestampMS && bucketEnd > rawCoverage.MinDeletedTimestampMS {
 								sourceRows[i].HasInvalidCacheSimEvent = true
+								if cacheSimUnavailableReason == "" {
+									cacheSimUnavailableReason = "archive_coverage"
+								}
 							} else {
 								hasUnverifiedCubeRows = true
 							}
@@ -514,10 +520,12 @@ func (s *Service) loadCubeWindow(
 						scanFromMS := floorCubeHourMS(cubeFromMS)
 						scanToMS := ceilCubeHourMS(cubeToMS)
 						budgetExceeded := cubeCacheSimProvenanceRawEventBudget <= 0
+						budgetConfirmed := budgetExceeded
 						if !budgetExceeded {
 							if scanFromMS == fromMS && scanToMS == toMS {
 								// RawCoverageTx (deleted > 0) and line 429 (deleted == 0) already populated RawEventCount.
 								budgetExceeded = rawCoverage.RawEventCount > cubeCacheSimProvenanceRawEventBudget
+								budgetConfirmed = budgetExceeded
 							} else {
 								exceeded, probeErr := usageeventrepo.ExceedsRawEventBudgetTx(ctx, tx, scanFromMS, scanToMS, cubeCacheSimProvenanceRawEventBudget)
 								if probeErr != nil {
@@ -527,10 +535,14 @@ func (s *Service) loadCubeWindow(
 									budgetExceeded = true
 								} else {
 									budgetExceeded = exceeded
+									budgetConfirmed = exceeded
 								}
 							}
 						}
 						if budgetExceeded {
+							if budgetConfirmed {
+								cacheSimUnavailableReason = "budget_exceeded"
+							}
 							for i := range sourceRows {
 								sourceRows[i].HasInvalidCacheSimEvent = true
 							}
@@ -540,13 +552,18 @@ func (s *Service) loadCubeWindow(
 							provenanceFilter.ToMS = scanToMS
 							provenanceFilter.AggregateRowLimit = 0
 							taintedKeys, overflow, taintErr := usageeventrepo.QueryInvalidCacheSimKeysTx(ctx, tx, provenanceFilter, cubeCacheSimProvenanceKeyLimit)
+							overflowConfirmed := overflow
 							if taintErr != nil {
 								if ctx.Err() != nil {
 									return cubeWindowResult{}, taintErr
 								}
 								overflow = true
+								overflowConfirmed = false
 							}
 							if overflow {
+								if overflowConfirmed {
+									cacheSimUnavailableReason = "key_limit"
+								}
 								for i := range sourceRows {
 									sourceRows[i].HasInvalidCacheSimEvent = true
 								}
@@ -596,6 +613,7 @@ func (s *Service) loadCubeWindow(
 
 	if source == "" {
 		source = cubeSourceRaw
+		cacheSimUnavailableReason = ""
 		partialEdgeAggregated = false
 		rawFilter := filter
 		rawFilter.FromMS, rawFilter.ToMS = fromMS, toMS
@@ -627,7 +645,9 @@ func (s *Service) loadCubeWindow(
 	if err != nil {
 		return cubeWindowResult{}, err
 	}
-
+	if source == cubeSourceCube && !encoded.pricing.PricingUnavailable && cacheSimUnavailableReason != "" {
+		encoded.pricing.CacheSimUnavailableReason = cacheSimUnavailableReason
+	}
 	window := AnalyticsCubeWindow{
 		FromMS:               fromMS,
 		ToMS:                 toMS,

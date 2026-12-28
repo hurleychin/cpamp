@@ -230,7 +230,7 @@ export const USAGE_ANALYTICS_DEFAULT_DISPLAY_STATE: UsageAnalyticsDisplayState =
   heatmapMetric: 'requestCount',
   heatmapScaleMode: 'absolute',
   advancedOpen: false,
-  tpsMode: 'exclude_ttft',
+  tpsMode: 'include_ttft',
   perfDimension: 'model',
   perfView: 'tps',
 };

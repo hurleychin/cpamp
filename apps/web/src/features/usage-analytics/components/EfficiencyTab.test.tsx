@@ -101,10 +101,23 @@ const makeEntityRow = (overrides: Partial<CubeEntityRow> = {}): CubeEntityRow =>
 const makeUsage = (
   headlineOverrides: Partial<CubeHeadlineMetrics> = {},
   modelRows: CubeEntityRow[] = [makeEntityRow()],
-  pricingUnavailable = false
+  pricingUnavailable = false,
+  cacheSimUnavailableReason?: string
 ): UseUsageAnalyticsReturn =>
   ({
     pricingUnavailable,
+    cube: cacheSimUnavailableReason
+      ? {
+          pricing: {
+            pricing_unavailable: pricingUnavailable,
+            priced_requests: 120,
+            total_requests: 150,
+            priced_ratio: 0.8,
+            historical_banding_partial: false,
+            cache_sim_unavailable_reason: cacheSimUnavailableReason,
+          },
+        }
+      : undefined,
     headlineMetrics: {
       calls: 150,
       successCalls: 148,
@@ -326,5 +339,165 @@ describe('EfficiencyTab', () => {
     expect(
       getText(renderer.root.findByProps({ 'data-testid': 'efficiency-blended-cost' }))
     ).toBe('—');
+    expect(
+      getText(renderer.root.findByProps({ 'data-testid': 'efficiency-cache-savings-note' }))
+    ).toBe('usage_analytics.efficiency_cache_unavailable_no_pricing');
+  });
+
+  it('surfaces budget_exceeded cache simulation reason and splits priced vs cache-sim coverage clearly', () => {
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <EfficiencyTab
+          usage={makeUsage(
+            {
+              pricedCalls: 150,
+              pricedRatio: 1,
+              cacheEconomics: {
+                simCalls: 0,
+                totalCalls: 150,
+                coverageRatio: 0,
+                actualCostUsd: 0,
+                noCacheCostUsd: 0,
+                savingsUsd: null,
+                savingsRate: null,
+                cacheReadTokens: 400_000,
+                cacheCreationTokens: 100_000,
+                isComplete: false,
+              },
+            },
+            [
+              makeEntityRow({
+                cacheEconomics: {
+                  simCalls: 0,
+                  totalCalls: 150,
+                  coverageRatio: 0,
+                  actualCostUsd: 0,
+                  noCacheCostUsd: 0,
+                  savingsUsd: null,
+                  savingsRate: null,
+                  cacheReadTokens: 400_000,
+                  cacheCreationTokens: 100_000,
+                  isComplete: false,
+                },
+              }),
+            ],
+            false,
+            'budget_exceeded'
+          )}
+          onInspectEntity={vi.fn()}
+        />
+      );
+    });
+
+    expect(
+      getText(renderer.root.findByProps({ 'data-testid': 'efficiency-cache-savings' }))
+    ).toBe('—');
+    expect(
+      getText(renderer.root.findByProps({ 'data-testid': 'efficiency-cache-savings-note' }))
+    ).toBe('usage_analytics.efficiency_cache_unavailable_budget');
+    expect(
+      getText(renderer.root.findByProps({ 'data-testid': 'efficiency-priced-coverage-pct' }))
+    ).toBe('100%');
+    expect(
+      getText(renderer.root.findByProps({ 'data-testid': 'efficiency-coverage-pct' }))
+    ).toBe('0%');
+  });
+
+  it('renders tiered cache net-savings pills, neutral amounts, relative magnitude bars, and clean zero values', () => {
+    const rows = [
+      makeEntityRow({
+        id: 'model-top',
+        label: 'gemini-4-neon-xhigh',
+        cacheEconomics: {
+          totalCalls: 100,
+          simCalls: 100,
+          coverageRatio: 1,
+          actualCostUsd: 100,
+          noCacheCostUsd: 1100,
+          savingsUsd: 1000,
+          savingsRate: 0.86,
+          cacheReadTokens: 800_000,
+          cacheCreationTokens: 0,
+          isComplete: true,
+        },
+      }),
+      makeEntityRow({
+        id: 'model-mid',
+        label: 'claude-opus-5-5',
+        cacheEconomics: {
+          totalCalls: 50,
+          simCalls: 50,
+          coverageRatio: 1,
+          actualCostUsd: 300,
+          noCacheCostUsd: 400,
+          savingsUsd: 100,
+          savingsRate: 0.25,
+          cacheReadTokens: 100_000,
+          cacheCreationTokens: 0,
+          isComplete: true,
+        },
+      }),
+      makeEntityRow({
+        id: 'model-zero',
+        label: 'gpt-5-mini',
+        cacheEconomics: {
+          totalCalls: 10,
+          simCalls: 10,
+          coverageRatio: 1,
+          actualCostUsd: 20,
+          noCacheCostUsd: 20,
+          savingsUsd: 0,
+          savingsRate: 0,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+          isComplete: true,
+        },
+      }),
+      makeEntityRow({
+        id: 'model-neg',
+        label: 'write-heavy-model',
+        cacheEconomics: {
+          totalCalls: 10,
+          simCalls: 10,
+          coverageRatio: 1,
+          actualCostUsd: 25,
+          noCacheCostUsd: 20,
+          savingsUsd: -5,
+          savingsRate: -0.25,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 50_000,
+          isComplete: true,
+        },
+      }),
+    ];
+
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<EfficiencyTab usage={makeUsage({}, rows)} onInspectEntity={vi.fn()} />);
+    });
+
+    const topCell = renderer.root.findByProps({ 'data-testid': 'efficiency-savings-cell-model-top' });
+    expect(getText(topCell)).toContain('$1,000.00');
+    expect(getText(topCell)).toContain('86.0%');
+    expect(topCell.findByProps({ 'data-savings-tier': 'high' })).toBeDefined();
+    expect(
+      renderer.root.findByProps({ 'data-testid': 'efficiency-savings-bar-model-top' }).props.style.width
+    ).toBe('100.0%');
+
+    const midCell = renderer.root.findByProps({ 'data-testid': 'efficiency-savings-cell-model-mid' });
+    expect(getText(midCell)).toContain('$100.00');
+    expect(getText(midCell)).toContain('25.0%');
+    expect(midCell.findByProps({ 'data-savings-tier': 'moderate' })).toBeDefined();
+    expect(
+      renderer.root.findByProps({ 'data-testid': 'efficiency-savings-bar-model-mid' }).props.style.width
+    ).toBe('10.0%');
+
+    const zeroCell = renderer.root.findByProps({ 'data-testid': 'efficiency-savings-cell-model-zero' });
+    expect(getText(zeroCell)).toBe('$0.00');
+
+    const negCell = renderer.root.findByProps({ 'data-testid': 'efficiency-savings-cell-model-neg' });
+    expect(getText(negCell)).toContain('-$5.00');
+    expect(negCell.findByProps({ 'data-savings-tier': 'negative' })).toBeDefined();
   });
 });

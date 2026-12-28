@@ -267,10 +267,26 @@ describe('StabilityTab workspace', () => {
     });
 
     const banner = renderer.root.findByProps({ 'data-testid': 'telemetry-coverage-banner' });
-    expect(getText(banner)).toContain('usage_analytics.telemetry_sampled_badge');
+    expect(getText(banner)).not.toContain('usage_analytics.telemetry_sampled_badge');
     expect(getText(banner)).toContain('320');
     expect(getText(banner)).toContain('500');
 
+    // Without retention truncation, sampled latency percentiles must not show a standalone banner on Stability tab
+    act(() => {
+      renderer.update(
+        <StabilityTab
+          usage={createMockUsage(
+            createTelemetryResponse({
+              coverage: { is_truncated_by_retention: false, retained_requests: 500, fact_requests: 500, retention_start_ms: null, missing_response_model_calls: 0 },
+            })
+          )}
+        />
+      );
+    });
+    expect(renderer.root.findAllByProps({ 'data-testid': 'telemetry-coverage-banner' })).toHaveLength(0);
+    act(() => {
+      renderer.update(<StabilityTab usage={createMockUsage(telemetry)} />);
+    });
     const kpiGrid = renderer.root.findByProps({ 'data-testid': 'stability-kpi-grid' });
     const kpiText = getText(kpiGrid);
     expect(kpiText).toContain('90.0%');
@@ -594,5 +610,49 @@ describe('StabilityTab workspace', () => {
     expect(renderer.root.findByProps({ 'data-testid': 'stability-kpi-skeleton' })).toBeDefined();
     expect(renderer.root.findByProps({ 'data-testid': 'stability-chart-skeleton' })).toBeDefined();
     expect(renderer.root.findByProps({ 'data-testid': 'stability-table-skeleton' })).toBeDefined();
+  });
+
+  it('assigns semantic tones to 429/499/5xx status chips and collapses long-tail status codes into +N overflow pill', () => {
+    const telemetry = createTelemetryResponse({
+      failure_groups: [
+        {
+          model: 'gemini-4-neon-xhigh',
+          provider: 'gemini',
+          credential: 'ee4b573352128be5',
+          calls: 1573,
+          share_pct: 49.5,
+          latest_timestamp_ms: BASE_MS + HOUR_MS,
+          status_code_counts: { '429': 593, '499': 562, '503': 412, '524': 55, '502': 6 },
+          fail_code_counts: {},
+          sample_summary: 'context canceled',
+        },
+      ],
+    });
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<StabilityTab usage={createMockUsage(telemetry)} />);
+    });
+
+    const row0 = renderer.root.findByProps({ 'data-testid': 'failure-group-row-0' });
+    const chips = row0.findAll((node) => typeof node.props['data-tone'] === 'string');
+    expect(chips.map((c) => [c.props['data-tone'], getText(c)])).toEqual([
+      ['warn', '429×593'],
+      ['canceled', '499×562'],
+      ['danger', '503×412'],
+    ]);
+    const overflow = row0.findByProps({ 'data-testid': 'failure-reason-overflow' });
+    expect(overflow.type).toBe('button');
+    expect(overflow.props['aria-expanded']).toBe(false);
+    expect(getText(overflow)).toBe('+2');
+    expect(overflow.props.title).toContain('524');
+    expect(overflow.props.title).toContain('502');
+
+    // Clicking the +2 button expands all hidden status chips in-place for keyboard/touch access
+    act(() => {
+      overflow.props.onClick();
+    });
+    const expandedChips = row0.findAll((node) => typeof node.props['data-tone'] === 'string');
+    expect(expandedChips).toHaveLength(5);
+    expect(row0.findByProps({ 'data-testid': 'failure-reason-overflow' }).props['aria-expanded']).toBe(true);
   });
 });

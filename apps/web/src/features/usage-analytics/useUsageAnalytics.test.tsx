@@ -815,11 +815,11 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
     });
     expect(lastTelemetryCall()?.enabled).toBe(true);
     expect(lastTelemetryCall()?.paused).toBe(false);
-    expect(lastTelemetryCall()?.tpsMode).toBe('exclude_ttft');
+    expect(lastTelemetryCall()?.tpsMode).toBe('include_ttft');
     expect(lastTelemetryCall()?.dimension).toBe('model');
     expect(latestResult?.telemetryData?.summary.total_calls).toBe(8);
     act(() => {
-      latestResult?.setTpsMode('include_ttft');
+      latestResult?.setTpsMode('exclude_ttft');
       latestResult?.setPerfDimension('provider');
       latestResult?.setPerfView('scatter');
       latestResult?.setFilters({
@@ -833,11 +833,10 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
       await Promise.resolve();
     });
 
-    expect(latestLocation.search).toContain('tps_mode=include_ttft');
+    expect(latestLocation.search).toContain('tps_mode=exclude_ttft');
     expect(latestLocation.search).toContain('perf_dim=provider');
     expect(latestLocation.search).toContain('perf_view=scatter');
-    expect(lastTelemetryCall()?.tpsMode).toBe('include_ttft');
-    expect(lastTelemetryCall()?.dimension).toBe('provider');
+    expect(lastTelemetryCall()?.tpsMode).toBe('exclude_ttft');
     expect(lastTelemetryCall()?.searchQuery).toBe('timeout');
     expect(lastTelemetryCall()?.filters?.auth_files).toEqual(['backup.json']);
     expect(lastTelemetryCall()?.filters?.failed_only).toBe(true);

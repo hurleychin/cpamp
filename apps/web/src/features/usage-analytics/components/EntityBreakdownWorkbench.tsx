@@ -23,6 +23,7 @@ import {
 import { AnalyticsEntityIcon } from './AnalyticsEntityIcon';
 import { resolveAnalyticsEntityIcon } from '../model/entityIcons';
 import { maskApiKeyHash } from '../model/filters';
+import { downsampleSparklineAdditive } from '../model/sparkline';
 import type {
   UsageCubeMetricKey,
   UsageInsightsFocusHint,
@@ -138,39 +139,53 @@ function formatCompactBucketTime(ms: number | null | undefined): string {
 }
 
 function RowMiniSparkline({ points, label }: { points: number[]; label: string }) {
-  if (!Array.isArray(points) || points.length === 0) {
+  const coarsened = downsampleSparklineAdditive(points, 24);
+  const validCount = coarsened.filter((v) => v !== null && Number.isFinite(v)).length;
+  if (validCount < 2) {
     return <span className={styles.sparklineEmpty}>{UNAVAILABLE_COST_DISPLAY}</span>;
   }
-  const max = Math.max(...points, 0);
-  const pathPoints =
-    points.length === 1
-      ? `2,${max > 0 ? 9 : 16} 62,${max > 0 ? 9 : 16}`
-      : points
-          .map((val, idx) => {
-            const x = 2 + (idx / (points.length - 1)) * 60;
-            const norm = max > 0 ? val / max : 0;
-            const y = 16 - norm * 13;
-            return `${x.toFixed(1)},${y.toFixed(1)}`;
-          })
-          .join(' ');
-
+  const max = Math.max(...coarsened.map((v) => v ?? 0), 1);
+  const width = 64;
+  const height = 18;
+  const padY = 2;
+  const step = width / Math.max(coarsened.length - 1, 1);
+  const segments: string[] = [];
+  let current: string[] = [];
+  for (let idx = 0; idx < coarsened.length; idx += 1) {
+    const val = coarsened[idx];
+    if (val === null || !Number.isFinite(val)) {
+      if (current.length >= 2) segments.push(`M ${current.join(' L ')}`);
+      current = [];
+      continue;
+    }
+    const x = (idx * step).toFixed(1);
+    const y = (height - padY - (val / max) * (height - padY * 2)).toFixed(1);
+    current.push(`${x} ${y}`);
+  }
+  if (current.length >= 2) segments.push(`M ${current.join(' L ')}`);
+  if (segments.length === 0) {
+    return <span className={styles.sparklineEmpty}>{UNAVAILABLE_COST_DISPLAY}</span>;
+  }
   return (
     <svg
-      className={styles.workbenchSparkline}
-      viewBox="0 0 64 18"
-      width={64}
-      height={18}
+      className={styles.rowSparkline}
+      viewBox={`0 0 ${width} ${height}`}
       role="img"
       aria-label={label}
+      preserveAspectRatio="none"
     >
-      <polyline
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={1.55}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        points={pathPoints}
-      />
+      {segments.map((d, idx) => (
+        <path
+          key={idx}
+          d={d}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      ))}
     </svg>
   );
 }
@@ -259,13 +274,21 @@ export function EntityBreakdownWorkbench({
           : t('usage_analytics.workbench_share_tokens')
         : t('usage_analytics.workbench_share_calls');
 
+  const sparklineColumnLabel =
+    shareMetricKey === 'cost'
+      ? t('usage_analytics.col_trend_cost')
+      : shareMetricKey === 'tokens'
+        ? tokenScope === 'net'
+          ? t('usage_analytics.col_trend_net_tokens')
+          : t('usage_analytics.col_trend_tokens')
+        : t('usage_analytics.col_trend_calls');
+
   const sparklineTitleHint =
     shareMetricKey === 'cost'
       ? t('usage_analytics.workbench_trend_hint_cost')
       : shareMetricKey === 'tokens'
         ? t('usage_analytics.workbench_trend_hint_tokens')
         : t('usage_analytics.workbench_trend_hint_calls');
-
   const dimensionTabs = useMemo<ReadonlyArray<SegmentedTabItem<WorkbenchDimension>>>(
     () => [
       {
@@ -1301,7 +1324,7 @@ export function EntityBreakdownWorkbench({
               <tr>
                 <th className={styles.workbenchColEntity}>{entityColLabel}</th>
                 <th className={styles.workbenchColSpark} title={sparklineTitleHint}>
-                  {t('usage_analytics.col_trend')}
+                  {sparklineColumnLabel}
                 </th>
                 <th
                   className={styles.workbenchColNum}

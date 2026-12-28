@@ -93,6 +93,15 @@ export function EfficiencyTab({
     [rawRows, includePartial]
   );
 
+  const maxPositiveSavingsUsd = useMemo(
+    () =>
+      visibleRows.reduce((max, item) => {
+        const val = item.cacheEconomics.savingsUsd;
+        return val !== null && val > max ? val : max;
+      }, 0),
+    [visibleRows]
+  );
+
   const scopeTabs = useMemo<SegmentedTabItem<'complete' | 'all'>[]>(
     () => [
       {
@@ -123,6 +132,17 @@ export function EfficiencyTab({
   const savingsUsd = hasSimCoverage ? cacheEcon.savingsUsd : null;
   const isNegativeSavings = savingsUsd !== null && savingsUsd < -1e-9;
   const isPositiveSavings = savingsUsd !== null && savingsUsd > 1e-9;
+  const cacheSimReason = usage.cube?.pricing?.cache_sim_unavailable_reason;
+
+  const cacheUnavailableNote = pricingUnavailable
+    ? t('usage_analytics.efficiency_cache_unavailable_no_pricing')
+    : cacheSimReason === 'budget_exceeded'
+      ? t('usage_analytics.efficiency_cache_unavailable_budget')
+      : cacheSimReason === 'archive_coverage'
+        ? t('usage_analytics.efficiency_cache_unavailable_archive')
+        : cacheSimReason === 'key_limit'
+          ? t('usage_analytics.efficiency_cache_unavailable_key_limit')
+          : t('usage_analytics.efficiency_cache_unavailable_generic');
 
   const anatomy = usage.tokenAnatomy;
   const hasInputTokens =
@@ -139,10 +159,15 @@ export function EfficiencyTab({
     cacheEcon.totalCalls > 0 &&
     cacheEcon.simCalls < cacheEcon.totalCalls;
   const coverageTooltip = hasPartialSimCoverage
-    ? t('usage_analytics.efficiency_coverage_tooltip', {
-        simCalls: formatCompactNumber(cacheEcon.simCalls),
-        totalCalls: formatCompactNumber(cacheEcon.totalCalls),
-      })
+    ? [
+        t('usage_analytics.efficiency_coverage_tooltip', {
+          simCalls: formatCompactNumber(cacheEcon.simCalls),
+          totalCalls: formatCompactNumber(cacheEcon.totalCalls),
+        }),
+        !hasSimCoverage ? cacheUnavailableNote : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
     : undefined;
   const handleSelectRow = (row: CubeEntityRow) => {
     onInspectEntity({ kind: 'cube', row });
@@ -201,14 +226,14 @@ export function EfficiencyTab({
                 <span className={styles.stripDivider}>·</span>
               </>
             ) : null}
-            <span>
+            <span data-testid="efficiency-cache-savings-note">
               {hasSimCoverage
                 ? `${t('usage_analytics.efficiency_strip_actual_label', {
                     value: formatUsageUsd(cacheEcon.actualCostUsd),
                   })} / ${t('usage_analytics.efficiency_strip_nocache_label', {
                     value: formatUsageUsd(cacheEcon.noCacheCostUsd),
                   })}`
-                : t('usage_analytics.efficiency_strip_cache_write_note')}
+                : cacheUnavailableNote}
             </span>
           </div>
         </div>
@@ -245,16 +270,42 @@ export function EfficiencyTab({
               </span>
             ) : null}
           </div>
-          <strong className={styles.stripValue} data-testid="efficiency-coverage-pct">
-            {pricingUnavailable ? UNAVAILABLE_COST_DISPLAY : `${simCoveragePct}%`}
-          </strong>
+          <div className={styles.coveragePair}>
+            <div className={styles.coveragePairItem}>
+              <span className={styles.coveragePairLabel}>
+                {t('usage_analytics.efficiency_strip_priced_short')}
+              </span>
+              <strong className={styles.stripValue} data-testid="efficiency-priced-coverage-pct">
+                {pricingUnavailable ? UNAVAILABLE_COST_DISPLAY : `${pricedCoveragePct}%`}
+              </strong>
+            </div>
+            <span className={styles.coveragePairDivider} aria-hidden="true" />
+            <div className={styles.coveragePairItem}>
+              <span className={styles.coveragePairLabel}>
+                {t('usage_analytics.efficiency_strip_sim_short')}
+              </span>
+              <strong
+                className={[
+                  styles.stripValue,
+                  !pricingUnavailable && simCoveragePct < pricedCoveragePct
+                    ? styles.stripValueMuted
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                data-testid="efficiency-coverage-pct"
+              >
+                {pricingUnavailable ? UNAVAILABLE_COST_DISPLAY : `${simCoveragePct}%`}
+              </strong>
+            </div>
+          </div>
           <div className={styles.stripSubRow}>
             <span>
-              {t('usage_analytics.efficiency_strip_priced_coverage', { pct: pricedCoveragePct })}
-            </span>
-            <span className={styles.stripDivider}>·</span>
-            <span>
-              {t('usage_analytics.efficiency_strip_sim_coverage', { pct: simCoveragePct })}
+              {t('usage_analytics.efficiency_strip_coverage_samples', {
+                priced: formatCompactNumber(headline.pricedCalls),
+                sim: formatCompactNumber(cacheEcon.simCalls),
+                total: formatCompactNumber(cacheEcon.totalCalls),
+              })}
             </span>
           </div>
         </div>
@@ -337,7 +388,10 @@ export function EfficiencyTab({
                   <th className={styles.numCol}>
                     {t('usage_analytics.efficiency_col_cost_per_call')}
                   </th>
-                  <th className={styles.numCol}>
+                  <th
+                    className={styles.numCol}
+                    title={!hasSimCoverage ? cacheUnavailableNote : undefined}
+                  >
                     {t('usage_analytics.efficiency_col_cache_savings')}
                   </th>
                   <th className={styles.numCol}>{t('usage_analytics.efficiency_col_coverage')}</th>
@@ -406,20 +460,75 @@ export function EfficiencyTab({
                       </td>
                       <td className={styles.numCol}>
                         {rowSavings !== null ? (
-                          <span
-                            className={
-                              rowSavings > 1e-9
-                                ? styles.savingsPositive
-                                : rowSavings < -1e-9
-                                  ? styles.savingsNegative
-                                  : styles.mutedValue
-                            }
-                          >
-                            {formatSignedUsd(rowSavings)}
-                            {rowSavingsRate !== null ? ` (${formatSignedPct(rowSavingsRate)})` : ''}
-                          </span>
+                          rowSavings > 1e-9 ? (
+                            <div
+                              className={styles.savingsCell}
+                              data-testid={`efficiency-savings-cell-${row.id}`}
+                            >
+                              <div className={styles.savingsValueRow}>
+                                <span className={styles.savingsAmount}>
+                                  {formatUsageUsd(rowSavings)}
+                                </span>
+                                {rowSavingsRate !== null && rowSavingsRate > 0.0005 ? (
+                                  <span
+                                    className={[
+                                      styles.savingsRatePill,
+                                      rowSavingsRate >= 0.5
+                                        ? styles.savingsRateHigh
+                                        : styles.savingsRateModerate,
+                                    ].join(' ')}
+                                    data-savings-tier={rowSavingsRate >= 0.5 ? 'high' : 'moderate'}
+                                  >
+                                    {(rowSavingsRate * 100).toFixed(1)}%
+                                  </span>
+                                ) : null}
+                              </div>
+                              {maxPositiveSavingsUsd > 0 ? (
+                                <div className={styles.savingsBarTrack} aria-hidden="true">
+                                  <div
+                                    className={styles.savingsBarFill}
+                                    data-testid={`efficiency-savings-bar-${row.id}`}
+                                    style={{
+                                      width: `${Math.max(4, Math.min(100, (rowSavings / maxPositiveSavingsUsd) * 100)).toFixed(1)}%`,
+                                    }}
+                                  />
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : rowSavings < -1e-9 ? (
+                            <div
+                              className={styles.savingsCell}
+                              data-testid={`efficiency-savings-cell-${row.id}`}
+                            >
+                              <div className={styles.savingsValueRow}>
+                                <span className={styles.savingsAmountNegative}>
+                                  {formatSignedUsd(rowSavings)}
+                                </span>
+                                {rowSavingsRate !== null && rowSavingsRate < -0.0005 ? (
+                                  <span
+                                    className={`${styles.savingsRatePill} ${styles.savingsRateNegative}`}
+                                    data-savings-tier="negative"
+                                  >
+                                    {formatSignedPct(rowSavingsRate)}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                          ) : (
+                            <span
+                              className={styles.mutedValue}
+                              data-testid={`efficiency-savings-cell-${row.id}`}
+                            >
+                              {formatUsageUsd(0)}
+                            </span>
+                          )
                         ) : (
-                          <span className={styles.mutedValue}>{UNAVAILABLE_COST_DISPLAY}</span>
+                          <span
+                            className={styles.mutedValue}
+                            title={!hasSimCoverage ? cacheUnavailableNote : undefined}
+                          >
+                            {UNAVAILABLE_COST_DISPLAY}
+                          </span>
                         )}
                       </td>
                       <td className={styles.numCol}>

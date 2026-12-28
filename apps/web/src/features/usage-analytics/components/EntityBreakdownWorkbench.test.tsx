@@ -363,11 +363,11 @@ describe('EntityBreakdownWorkbench', () => {
 
     const table = renderer.root.findByProps({ 'data-testid': 'workbench-table-models' });
     const text = getText(table);
+    expect(text).toContain('usage_analytics.col_trend_net_tokens');
     expect(text).toContain('usage_analytics.workbench_share_net_tokens');
     expect(text).toContain('45.0%');
     expect(text).toContain('62.5%');
     expect(text).toContain('—');
-
     const sortedTh = table.findAllByType('th').find((th) => th.props['aria-sort'] === 'descending');
     expect(sortedTh).toBeDefined();
 

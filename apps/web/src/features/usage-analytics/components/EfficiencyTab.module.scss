@@ -85,6 +85,39 @@
   color: var(--warning-text);
 }
 
+.stripValueMuted {
+  color: var(--text-secondary);
+}
+
+.coveragePair {
+  display: flex;
+  align-items: baseline;
+  gap: $spacing-md;
+  min-width: 0;
+}
+
+.coveragePairItem {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.coveragePairLabel {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.coveragePairDivider {
+  width: 1px;
+  height: 16px;
+  align-self: center;
+  background: var(--border-secondary);
+  flex-shrink: 0;
+}
+
 .stripSubRow {
   display: flex;
   flex-wrap: wrap;
@@ -239,16 +272,75 @@
   color: var(--text-primary);
 }
 
-.savingsPositive {
-  color: var(--success-color);
-  font-weight: 500;
+.savingsCell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 112px;
 }
 
-.savingsNegative {
+.savingsValueRow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.savingsAmount {
+  color: var(--text-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.savingsAmountNegative {
   color: var(--warning-text);
-  font-weight: 500;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
+.savingsRatePill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--app-radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.savingsRateHigh {
+  background: var(--success-badge-bg);
+  color: var(--success-badge-text);
+}
+
+.savingsRateModerate {
+  background: var(--data-badge-neutral-bg);
+  color: var(--data-badge-neutral-text);
+}
+
+.savingsRateNegative {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.savingsBarTrack {
+  width: 100%;
+  height: 3px;
+  border-radius: var(--app-radius-pill);
+  background: var(--data-track-bg);
+  overflow: hidden;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.savingsBarFill {
+  height: 100%;
+  border-radius: var(--app-radius-pill);
+  background: color-mix(in srgb, var(--success-color) 42%, var(--border-secondary));
+}
 .mutedValue {
   color: var(--text-tertiary);
 }

@@ -109,11 +109,11 @@ export function PerformanceTab({
         <>
           <TelemetryCoverageBanner telemetry={telemetry} />
           <PerformanceSummaryStrip
-        summary={summary}
-        tpsMode={effectiveTpsMode}
-        activeView={usage.perfView}
-        onSelectView={usage.perfView === 'scatter' ? usage.setPerfView : undefined}
-      />
+            summary={summary}
+            tpsMode={effectiveTpsMode}
+            activeView={usage.perfView}
+            onSelectView={usage.perfView === 'scatter' ? usage.setPerfView : undefined}
+          />
 
           <PerformanceChart
             buckets={telemetry?.buckets ?? []}
@@ -122,8 +122,7 @@ export function PerformanceTab({
             granularity={telemetryGranularity}
             view={usage.perfView}
             onViewChange={usage.setPerfView}
-            tpsMode={usage.tpsMode}
-            onTpsModeChange={usage.setTpsMode}
+            tpsMode={effectiveTpsMode}
             loading={usage.telemetryLoading}
             groupedSeries={usage.telemetryDataStale ? undefined : telemetry?.series}
             groupedSeriesBy={usage.perfCompareSeries?.by}

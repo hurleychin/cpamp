@@ -853,7 +853,7 @@ describe('UsageAnalyticsPage', () => {
     expect(getText(renderer.root)).not.toContain('usage_analytics.empty_title');
   });
 
-  it('hides compare toggle and granularity badge on rhythm tab, and renders transition indicator', () => {
+  it('hides compare toggle and granularity badge on rhythm tab, and sets aria-busy without a duplicate loading bar', () => {
     mocks.usageState = createUsageState({
       activeTab: 'rhythm',
       bounds: { fromMs: BASE_MS, toMs: BASE_MS + 2 * 24 * HOUR_MS },
@@ -899,9 +899,35 @@ describe('UsageAnalyticsPage', () => {
         .filter((b) => b.props['data-testid'] === 'usage-analytics-compare-toggle')
     ).toHaveLength(1);
     expect(
-      renderer.root.findByProps({ 'data-testid': 'usage-analytics-transitioning-indicator' })
-    ).toBeDefined();
+      renderer.root.findAllByProps({ 'data-testid': 'usage-analytics-transitioning-indicator' })
+    ).toHaveLength(0);
+    expect(renderer.root.findByProps({ 'aria-busy': true })).toBeDefined();
     expect(getText(renderer.root)).toContain('usage_analytics.vs_same_time_yesterday');
+  });
+
+  it('shows the TTFT TPS basis segmented toggle in the top toolbar actions only on the performance tab', () => {
+    const setTpsMode = vi.fn();
+    mocks.usageState = createUsageState({
+      activeTab: 'performance',
+      tpsMode: 'include_ttft',
+      setTpsMode,
+    });
+    let renderer = renderPage();
+    const control = renderer.root.findByProps({ 'data-testid': 'telemetry-tps-mode-control' });
+    const excludeBtn = control
+      .findAllByType('button')
+      .find((b) => getText(b).includes('usage_analytics.telemetry_tps_exclude_ttft'));
+    expect(excludeBtn).toBeDefined();
+    act(() => {
+      excludeBtn!.props.onClick();
+    });
+    expect(setTpsMode).toHaveBeenCalledWith('exclude_ttft');
+
+    mocks.usageState = createUsageState({ activeTab: 'stability' });
+    renderer = renderPage();
+    expect(
+      renderer.root.findAllByProps({ 'data-testid': 'telemetry-tps-mode-control' })
+    ).toHaveLength(0);
   });
 
   it('hides empty drawer identity section for model entities and shows compact KPI grid', () => {

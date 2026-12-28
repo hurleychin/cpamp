@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ComposeOption } from 'echarts/core';
 import type { BarSeriesOption, LineSeriesOption, ScatterSeriesOption } from 'echarts/charts';
@@ -277,7 +277,6 @@ export interface PerformanceChartProps {
   view: UsagePerformanceView;
   onViewChange: (view: UsagePerformanceView) => void;
   tpsMode: AnalyticsTpsMode;
-  onTpsModeChange: (mode: AnalyticsTpsMode) => void;
   loading?: boolean;
   groupedSeries?: AnalyticsTelemetryGroupedSeries[];
   groupedSeriesBy?: AnalyticsTelemetrySeriesBy;
@@ -338,7 +337,6 @@ export function PerformanceChart({
   view,
   onViewChange,
   tpsMode,
-  onTpsModeChange,
   loading = false,
   groupedSeries,
   groupedSeriesBy,
@@ -362,7 +360,23 @@ export function PerformanceChart({
   const [showOverviewWithCompare, setShowOverviewWithCompare] = useState(false);
   const [compareMetric, setCompareMetric] = useState<CompareMetricKey>('tps');
   const [compareStat, setCompareStat] = useState<CompareStatKey>('p50');
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 640px)').matches
+      : false
+  );
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(max-width: 640px)');
+    const sync = () => setIsNarrowViewport(mql.matches);
+    sync();
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', sync);
+      return () => mql.removeEventListener('change', sync);
+    }
+    return undefined;
+  }, []);
   const activeGroupedSeries = useMemo(() => {
     if (!groupedSeries || groupedSeries.length === 0) return [];
     if (responseSeriesBy && groupedSeriesBy && responseSeriesBy !== groupedSeriesBy) {
@@ -408,14 +422,6 @@ export function PerformanceChart({
         label: t('usage_analytics.telemetry_view_perf_cost'),
         testId: 'perf-view-perf-cost',
       },
-    ],
-    [t]
-  );
-
-  const tpsModeTabs = useMemo<SegmentedTabItem<AnalyticsTpsMode>[]>(
-    () => [
-      { id: 'exclude_ttft', label: t('usage_analytics.telemetry_tps_exclude_ttft') },
-      { id: 'include_ttft', label: t('usage_analytics.telemetry_tps_include_ttft') },
     ],
     [t]
   );
@@ -1284,28 +1290,29 @@ export function PerformanceChart({
     );
 
     const ttftAvgSeries: Array<number | null> = [];
-    const genAvgSeries: Array<number | null> = [];
     const totalAvgSeries: Array<number | null> = [];
     const tpsAvgSeries: Array<number | null> = [];
     const callsSeries: Array<number | null> = [];
-
-    let maxAvgBar = 0;
-    let maxAvgBarIndex = -1;
+    const failedCallsSeries: Array<number | null> = [];
+    let maxLatVal = 0;
+    let maxPeakVal = 0;
+    let maxPeakIndex = -1;
     let validLatCount = 0;
     let minTpsVal = Number.POSITIVE_INFINITY;
     let minTpsIndex = -1;
     let validTpsCount = 0;
     let maxCalls = 0;
-    let hasElevatedFailures = false;
-
+    let maxFailedCalls = 0;
+    let worstFailIndex = -1;
+    let worstFailScore = 0;
     for (let idx = 0; idx < slots.length; idx += 1) {
       const slot = slots[idx];
       if (!slot.bucket) {
         ttftAvgSeries.push(null);
-        genAvgSeries.push(null);
         totalAvgSeries.push(null);
         tpsAvgSeries.push(null);
         callsSeries.push(null);
+        failedCallsSeries.push(null);
         continue;
       }
 
@@ -1313,29 +1320,15 @@ export function PerformanceChart({
       const lat = readBucketMetric(slot.bucket, 'latency', useLegacyP50);
       const tps = readBucketMetric(slot.bucket, 'tps', useLegacyP50);
 
-      let ttftPart: number | null = null;
-      let genPart: number | null = null;
-      let totalBar: number | null = null;
-
-      if (lat.avg !== null && ttft.avg !== null) {
-        ttftPart = Math.min(ttft.avg, lat.avg);
-        genPart = Math.max(0, lat.avg - ttftPart);
-        totalBar = lat.avg;
-      } else if (lat.avg !== null) {
-        ttftPart = 0;
-        genPart = lat.avg;
-        totalBar = lat.avg;
-      } else if (ttft.avg !== null) {
-        ttftPart = ttft.avg;
-        genPart = 0;
-        totalBar = ttft.avg;
+      const peakCandidate = Math.max(lat.avg ?? 0, ttft.avg ?? 0);
+      if (peakCandidate > maxLatVal) {
+        maxLatVal = peakCandidate;
       }
-
-      if (totalBar !== null && totalBar > 0) {
+      if (lat.avg !== null && lat.avg > 0) {
         validLatCount += 1;
-        if (totalBar > maxAvgBar) {
-          maxAvgBar = totalBar;
-          maxAvgBarIndex = idx;
+        if (lat.avg > maxPeakVal) {
+          maxPeakVal = lat.avg;
+          maxPeakIndex = idx;
         }
       }
       if (tps.avg !== null && tps.avg > 0) {
@@ -1346,76 +1339,148 @@ export function PerformanceChart({
         }
       }
       if (slot.bucket.calls > maxCalls) maxCalls = slot.bucket.calls;
-      if (isElevatedFailureBucket(slot.bucket)) hasElevatedFailures = true;
+      const failedCount = slot.bucket.failed_calls;
+      if (failedCount > maxFailedCalls) maxFailedCalls = failedCount;
+      if (isElevatedFailureBucket(slot.bucket)) {
+        const rate = slot.bucket.calls > 0 ? failedCount / slot.bucket.calls : 1;
+        const score = failedCount * (1 + rate * 10);
+        if (score > worstFailScore) {
+          worstFailScore = score;
+          worstFailIndex = idx;
+        }
+      }
 
-      ttftAvgSeries.push(ttftPart);
-      genAvgSeries.push(genPart);
-      totalAvgSeries.push(totalBar);
+      ttftAvgSeries.push(ttft.avg);
+      totalAvgSeries.push(lat.avg);
       tpsAvgSeries.push(tps.avg);
       callsSeries.push(slot.bucket.calls);
+      failedCallsSeries.push(failedCount > 0 ? failedCount : null);
     }
 
-    // Scale Track 1 tightly to average stacked bars so TTFT vs Generation proportions stay tall & readable
+    // Scale Track 1 cleanly to observed latency/TTFT values with headroom for peak & failure callouts
     const roundUpNiceMs = (ms: number): number => {
       const step =
         ms <= 500 ? 100 : ms <= 2000 ? 250 : ms <= 5000 ? 500 : ms <= 20000 ? 1000 : 5000;
       return Math.ceil(ms / step) * step;
     };
-    const latencyCeiling = maxAvgBar > 0 ? roundUpNiceMs(maxAvgBar * 1.28) : undefined;
+    const latencyCeiling = maxLatVal > 0 ? roundUpNiceMs(maxLatVal * 1.32) : undefined;
 
     const avgLatencyBaseline =
       !useLegacyP50 && summary && isFiniteNumber(summary.latency.avg) ? summary.latency.avg : null;
     const avgTpsBaseline =
       !useLegacyP50 && summary && isFiniteNumber(summary.tps.avg) ? summary.tps.avg : null;
 
-    // Put a single quiet peak value callout on the tallest bar when there are >= 3 valid buckets
-    const showPeakBarCallout = validLatCount >= 3 && maxAvgBarIndex >= 0;
-    const genBarData = genAvgSeries.map((val, idx) => {
+    const isolatedTotalFlags = totalAvgSeries.map(
+      (val, idx) =>
+        val !== null &&
+        (idx === 0 || totalAvgSeries[idx - 1] === null) &&
+        (idx === totalAvgSeries.length - 1 || totalAvgSeries[idx + 1] === null)
+    );
+    const hasIsolatedTotal = isolatedTotalFlags.some(Boolean);
+
+    const isolatedTtftFlags = ttftAvgSeries.map(
+      (val, idx) =>
+        val !== null &&
+        (idx === 0 || ttftAvgSeries[idx - 1] === null) &&
+        (idx === ttftAvgSeries.length - 1 || ttftAvgSeries[idx + 1] === null)
+    );
+    const hasIsolatedTtft = isolatedTtftFlags.some(Boolean);
+
+    // Put at most one peak-latency callout and one worst-failure callout, avoiding label overlap
+    const showPeakLatCallout = validLatCount >= 3 && maxPeakIndex >= 0 && maxPeakIndex !== worstFailIndex;
+    const peakNearWorstFail =
+      showPeakLatCallout &&
+      worstFailIndex >= 0 &&
+      Math.abs(maxPeakIndex - worstFailIndex) <= Math.max(1, Math.ceil(slots.length * 0.06));
+
+    const totalLatSeriesData = totalAvgSeries.map((val, idx) => {
       if (val === null) return null;
-      const isPeakBar = showPeakBarCallout && idx === maxAvgBarIndex;
-      const hasSpikeHere = slots[idx]?.bucket ? isElevatedFailureBucket(slots[idx].bucket!) : false;
-      if (!isPeakBar || hasSpikeHere) return val;
-      return {
-        value: val,
-        label: {
-          show: true,
-          position: 'top' as const,
-          distance: 5,
-          formatter: formatDurationMs(totalAvgSeries[idx] ?? val),
-          fontSize: 11,
-          fontWeight: 600,
-          color: chartTheme.surface.tooltipText,
-        },
-      };
+      if (showPeakLatCallout && idx === maxPeakIndex) {
+        return {
+          value: val,
+          symbol: 'circle',
+          symbolSize: 7,
+          itemStyle: {
+            color: palette.blue,
+            borderColor: chartTheme.surface.tooltipBackground,
+            borderWidth: 2,
+          },
+          label: {
+            show: true,
+            position: 'top' as const,
+            distance: 7,
+            ...(peakNearWorstFail
+              ? { align: (maxPeakIndex < worstFailIndex ? 'right' : 'left') as 'left' | 'right' }
+              : {}),
+            formatter: formatDurationMs(val),
+            fontSize: 10,
+            fontWeight: 600,
+            color: chartTheme.surface.tooltipText,
+            backgroundColor: chartTheme.surface.tooltipBackground,
+            borderColor: hexToRgba(palette.blue, 0.35),
+            borderWidth: 1,
+            borderRadius: 4,
+            padding: [2, 5],
+          },
+        };
+      }
+      if (isolatedTotalFlags[idx]) {
+        return { value: val, symbolSize: 6 };
+      }
+      return { value: val, symbolSize: 0 };
     });
 
-    // Only mark buckets with genuinely elevated failure rate (calm by default; no cry-wolf red dots)
-    const failureMarkerPoints = slots.map((slot, idx) => {
-      if (!slot.bucket || !isElevatedFailureBucket(slot.bucket)) return null;
-      const barHeight = totalAvgSeries[idx] ?? 0;
-      const yPos =
-        barHeight > 0
-          ? latencyCeiling !== undefined
-            ? Math.min(barHeight + latencyCeiling * 0.055, latencyCeiling * 0.92)
-            : barHeight * 1.08
-          : 0;
+    const ttftSeriesData = ttftAvgSeries.map((val, idx) => {
+      if (val === null) return null;
+      if (isolatedTtftFlags[idx]) {
+        return { value: val, symbolSize: 6 };
+      }
+      return { value: val, symbolSize: 0 };
+    });
+
+    // Show only the single worst failure spike anchor on the latency track so multi-error
+    // windows stay readable; bucket-level failure distribution sits quietly along the bottom axis.
+    const worstFailurePoint = slots.map((slot, idx) => {
+      if (idx !== worstFailIndex || !slot.bucket || !isElevatedFailureBucket(slot.bucket)) {
+        return null;
+      }
+      const anchorHeight = Math.max(totalAvgSeries[idx] ?? 0, ttftAvgSeries[idx] ?? 0);
+      const failCountText = t('usage_analytics.telemetry_trend_summary_failed', {
+        count: formatCompactNumber(slot.bucket.failed_calls),
+      });
+      const peakAtWorstFail =
+        validLatCount >= 3 && maxPeakIndex === worstFailIndex && totalAvgSeries[idx] !== null;
       return {
-        value: yPos,
+        value: anchorHeight,
         failed: slot.bucket.failed_calls,
+        symbolSize: 8,
+        itemStyle: {
+          color: palette.red,
+          opacity: 0.95,
+          borderColor: chartTheme.surface.tooltipBackground,
+          borderWidth: 1.5,
+        },
         label: {
           show: true,
           position: 'top' as const,
-          distance: 4,
-          formatter: t('usage_analytics.telemetry_trend_summary_failed', {
-            count: formatCompactNumber(slot.bucket.failed_calls),
-          }),
+          distance: 7,
+          ...(peakNearWorstFail
+            ? { align: (worstFailIndex < maxPeakIndex ? 'right' : 'left') as 'left' | 'right' }
+            : {}),
+          formatter: peakAtWorstFail
+            ? `${formatDurationMs(totalAvgSeries[idx]!)} · ${failCountText}`
+            : failCountText,
           fontSize: 10,
           fontWeight: 600,
           color: palette.red,
+          backgroundColor: chartTheme.surface.tooltipBackground,
+          borderColor: hexToRgba(palette.red, 0.38),
+          borderWidth: 1,
+          borderRadius: 4,
+          padding: [2, 5],
         },
       };
     });
-
     const isolatedTpsFlags = tpsAvgSeries.map(
       (val, idx) =>
         val !== null &&
@@ -1446,24 +1511,29 @@ export function PerformanceChart({
           },
           label: {
             show: true,
-            position: 'bottom' as const,
-            distance: 5,
+            position: 'top' as const,
+            distance: 7,
             formatter: `${val.toFixed(1)}`,
             fontSize: 10,
             fontWeight: 600,
             color: palette.teal,
+            backgroundColor: chartTheme.surface.tooltipBackground,
+            borderColor: hexToRgba(palette.teal, 0.35),
+            borderWidth: 1,
+            borderRadius: 4,
+            padding: [2, 5],
           },
         };
       }
       return { value: val, symbolSize: 0 };
     });
 
+    const totalLatLabel = useLegacyP50
+      ? `${t('usage_analytics.telemetry_series_total_latency')} (P50)`
+      : t('usage_analytics.telemetry_series_total_latency');
     const ttftWaitLabel = useLegacyP50
       ? `${t('usage_analytics.telemetry_series_ttft_wait')} (P50)`
       : t('usage_analytics.telemetry_series_ttft_wait');
-    const genLabel = useLegacyP50
-      ? `${t('usage_analytics.telemetry_series_generation')} (P50)`
-      : t('usage_analytics.telemetry_series_generation');
     const failedLabel = t('usage_analytics.telemetry_series_failed_spike');
     const tpsLineLabel = useLegacyP50
       ? `${t('usage_analytics.telemetry_series_tps_line')} (P50)`
@@ -1472,10 +1542,11 @@ export function PerformanceChart({
         : t('usage_analytics.telemetry_series_tps_line');
     const callsLoadLabel = t('usage_analytics.telemetry_series_calls_load');
 
+    const hasAnyFailures = maxFailedCalls > 0;
     const topLegendItems = [
+      totalLatLabel,
       ttftWaitLabel,
-      genLabel,
-      ...(hasElevatedFailures ? [failedLabel] : []),
+      ...(hasAnyFailures ? [failedLabel] : []),
     ];
     const bottomLegendItems = [tpsLineLabel, callsLoadLabel];
     const tpsTrackTitle =
@@ -1488,7 +1559,18 @@ export function PerformanceChart({
     const tpsLowLabel = t('usage_analytics.telemetry_bound_tps_low');
     const tpsHighLabel = t('usage_analytics.telemetry_bound_tps_high');
     const avgWord = useLegacyP50 ? 'P50' : t('usage_analytics.telemetry_series_avg');
-
+    // Prefer right-aligned average label away from the Y-axis; flip left only if either visible callout sits right against the far-right edge.
+    const farRightThreshold = slots.length * 0.93;
+    const hasFarRightLatCallout =
+      (worstFailIndex >= 0 && worstFailIndex >= farRightThreshold) ||
+      (showPeakLatCallout && maxPeakIndex >= farRightThreshold);
+    const avgLatLabelPosition: 'insideStartTop' | 'insideEndTop' = hasFarRightLatCallout
+      ? 'insideStartTop'
+      : 'insideEndTop';
+    const avgTpsLabelPosition: 'insideStartTop' | 'insideEndTop' =
+      showMinTpsCallout && minTpsIndex >= slots.length * 0.75
+        ? 'insideStartTop'
+        : 'insideEndTop';
     return {
       clippedOutliersCount: 0,
       option: {
@@ -1501,7 +1583,7 @@ export function PerformanceChart({
           {
             text: t('usage_analytics.telemetry_track_latency'),
             left: 10,
-            top: 4,
+            top: isNarrowViewport ? 2 : 4,
             textStyle: {
               color: chartTheme.surface.tooltipText,
               fontSize: 12,
@@ -1511,7 +1593,7 @@ export function PerformanceChart({
           {
             text: tpsTrackTitle,
             left: 10,
-            top: 230,
+            top: isNarrowViewport ? 236 : 230,
             textStyle: {
               color: chartTheme.surface.tooltipText,
               fontSize: 12,
@@ -1521,27 +1603,27 @@ export function PerformanceChart({
         ],
         legend: [
           {
-            top: 4,
-            right: 20,
-            itemWidth: 11,
+            ...(isNarrowViewport
+              ? { top: 22, left: 10, itemGap: 10 }
+              : { top: 4, right: 20, itemGap: 14 }),
+            itemWidth: 10,
             itemHeight: 8,
-            itemGap: 14,
             data: topLegendItems,
             textStyle: { color: chartTheme.surface.axisLabel, fontSize: 11 },
           },
           {
-            top: 230,
-            right: 20,
-            itemWidth: 11,
+            ...(isNarrowViewport
+              ? { top: 256, left: 10, itemGap: 10 }
+              : { top: 230, right: 20, itemGap: 14 }),
+            itemWidth: 10,
             itemHeight: 8,
-            itemGap: 14,
             data: bottomLegendItems,
             textStyle: { color: chartTheme.surface.axisLabel, fontSize: 11 },
           },
         ],
         grid: [
-          { top: 38, left: 60, right: 24, height: 170 },
-          { top: 262, left: 60, right: 24, bottom: 26 },
+          { top: isNarrowViewport ? 48 : 38, left: 60, right: 24, height: isNarrowViewport ? 162 : 170 },
+          { top: isNarrowViewport ? 282 : 262, left: 60, right: 24, bottom: 28 },
         ],
         tooltip: {
           ...getTooltipOption(chartTheme),
@@ -1568,17 +1650,14 @@ export function PerformanceChart({
             const tps = b
               ? readBucketMetric(b, 'tps', useLegacyP50)
               : { min: null, avg: null, max: null };
-
-            const genAvg =
-              lat.avg !== null && ttft.avg !== null
-                ? Math.max(0, lat.avg - Math.min(ttft.avg, lat.avg))
-                : null;
-
+            const failRateSuffix =
+              b && b.failed_calls > 0 && b.calls > 0
+                ? ` · ${((b.failed_calls / b.calls) * 100).toFixed(1)}%`
+                : '';
             const reqText =
               b && b.failed_calls > 0
-                ? `${formatCompactNumber(b.calls)}（${t('usage_analytics.telemetry_trend_summary_failed', { count: formatCompactNumber(b.failed_calls) })}）`
+                ? `${formatCompactNumber(b.calls)}（${t('usage_analytics.telemetry_trend_summary_failed', { count: formatCompactNumber(b.failed_calls) })}${failRateSuffix}）`
                 : formatCompactNumber(b?.calls ?? 0);
-
             const ttftRange =
               !useLegacyP50 && ttft.min !== null && ttft.max !== null
                 ? ` · ${latFastLabel} ${formatDurationMs(ttft.min)} · ${latSlowLabel} ${formatDurationMs(ttft.max)}`
@@ -1598,7 +1677,7 @@ export function PerformanceChart({
                   : '';
             const latValue =
               lat.avg !== null
-                ? `${avgWord} ${formatDurationMs(lat.avg)}${genAvg !== null ? ` (${t('usage_analytics.telemetry_series_generation')} ${formatDurationMs(genAvg)})` : ''}${latRange}`
+                ? `${avgWord} ${formatDurationMs(lat.avg)}${latRange}`
                 : UNAVAILABLE_COST_DISPLAY;
 
             const tpsRange =
@@ -1691,41 +1770,62 @@ export function PerformanceChart({
             show: false,
             splitLine: { show: false },
           },
+          {
+            type: 'value',
+            gridIndex: 0,
+            min: 0,
+            max: maxFailedCalls > 0 ? Math.ceil(maxFailedCalls * 8.5) : 10,
+            show: false,
+            splitLine: { show: false },
+          },
         ],
         series: [
           {
-            name: ttftWaitLabel,
-            type: 'bar',
+            name: totalLatLabel,
+            type: 'line',
             xAxisIndex: 0,
             yAxisIndex: 0,
-            stack: 'latency-breakdown',
-            barMaxWidth: 34,
-            barCategoryGap: '38%',
-            itemStyle: { color: palette.cyan, opacity: 0.92 },
-            data: ttftAvgSeries,
-          },
-          {
-            name: genLabel,
-            type: 'bar',
-            xAxisIndex: 0,
-            yAxisIndex: 0,
-            stack: 'latency-breakdown',
-            barMaxWidth: 34,
-            barCategoryGap: '38%',
-            itemStyle: { color: palette.blue, opacity: 0.82, borderRadius: [4, 4, 0, 0] },
-            data: genBarData,
+            smooth: 0.25,
+            smoothMonotone: 'x',
+            connectNulls: false,
+            showSymbol: hasIsolatedTotal || showPeakLatCallout,
+            showAllSymbol: true,
+            symbolSize: 6,
+            lineStyle: { width: 2.2, color: palette.blue },
+            itemStyle: { color: palette.blue },
+            areaStyle: {
+              color: {
+                type: 'linear',
+                x: 0,
+                y: 0,
+                x2: 0,
+                y2: 1,
+                colorStops: [
+                  { offset: 0, color: hexToRgba(palette.blue, 0.14) },
+                  { offset: 1, color: hexToRgba(palette.blue, 0.01) },
+                ],
+              },
+            },
+            z: 2,
+            data: totalLatSeriesData,
             ...(avgLatencyBaseline !== null &&
             (latencyCeiling === undefined || avgLatencyBaseline <= latencyCeiling)
               ? {
                   markLine: {
                     silent: true,
                     symbol: ['none', 'none'],
+                    z: 6,
                     label: {
                       show: true,
-                      position: 'insideEndTop',
+                      position: avgLatLabelPosition,
                       formatter: `${t('usage_analytics.telemetry_series_avg')} ${formatDurationMs(avgLatencyBaseline)}`,
                       fontSize: 10,
                       color: chartTheme.surface.axisLabel,
+                      backgroundColor: hexToRgba(chartTheme.surface.tooltipBackground, 0.94),
+                      borderColor: chartTheme.surface.splitLine,
+                      borderWidth: 1,
+                      borderRadius: 3,
+                      padding: [2, 5],
                     },
                     lineStyle: {
                       type: 'dashed',
@@ -1738,7 +1838,42 @@ export function PerformanceChart({
                 }
               : {}),
           },
-          ...(hasElevatedFailures
+          {
+            name: ttftWaitLabel,
+            type: 'line',
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            smooth: 0.25,
+            smoothMonotone: 'x',
+            connectNulls: false,
+            showSymbol: hasIsolatedTtft,
+            showAllSymbol: true,
+            symbolSize: 6,
+            lineStyle: { width: 1.8, color: palette.cyan },
+            itemStyle: { color: palette.cyan },
+            z: 3,
+            data: ttftSeriesData,
+          },
+          ...(hasAnyFailures
+            ? [
+                {
+                  name: failedLabel,
+                  type: 'bar' as const,
+                  xAxisIndex: 0,
+                  yAxisIndex: 3,
+                  barMaxWidth: 16,
+                  barCategoryGap: '42%',
+                  itemStyle: {
+                    color: palette.red,
+                    opacity: 0.24,
+                    borderRadius: [2, 2, 0, 0],
+                  },
+                  z: 1,
+                  data: failedCallsSeries,
+                },
+              ]
+            : []),
+          ...(worstFailIndex >= 0
             ? [
                 {
                   name: failedLabel,
@@ -1748,8 +1883,9 @@ export function PerformanceChart({
                   symbol: 'circle',
                   symbolSize: 8,
                   itemStyle: { color: palette.red, opacity: 0.95 },
+                  silent: true,
                   z: 5,
-                  data: failureMarkerPoints,
+                  data: worstFailurePoint,
                 },
               ]
             : []),
@@ -1773,6 +1909,7 @@ export function PerformanceChart({
             smoothMonotone: 'x',
             connectNulls: false,
             showSymbol: hasIsolatedTps || showMinTpsCallout,
+            showAllSymbol: true,
             symbolSize: 6,
             lineStyle: { width: 2.5, color: palette.teal },
             itemStyle: { color: palette.teal },
@@ -1798,10 +1935,13 @@ export function PerformanceChart({
                     symbol: ['none', 'none'],
                     label: {
                       show: true,
-                      position: 'insideEndTop',
+                      position: avgTpsLabelPosition,
                       formatter: `${t('usage_analytics.telemetry_series_avg')} ${avgTpsBaseline.toFixed(1)}`,
                       fontSize: 10,
                       color: chartTheme.surface.axisLabel,
+                      backgroundColor: hexToRgba(chartTheme.surface.tooltipBackground, 0.88),
+                      borderRadius: 3,
+                      padding: [1, 4],
                     },
                     lineStyle: {
                       type: 'dashed',
@@ -1826,6 +1966,7 @@ export function PerformanceChart({
     activeGroupedSeries,
     groupedSeriesBy,
     isMultiSeriesCompareActive,
+    isNarrowViewport,
     palette.amber,
     palette.blue,
     palette.cyan,
@@ -1878,19 +2019,7 @@ export function PerformanceChart({
             roleMode="group"
             idBase="perf-view"
           />
-          {panelMode === 'timeline' || panelMode === 'perf_cost' ? (
-            <SegmentedTabs
-              items={tpsModeTabs}
-              activeTab={tpsMode}
-              ariaLabel={t('usage_analytics.telemetry_tps_mode_label')}
-              onChange={onTpsModeChange}
-              size="sm"
-              variant="joined"
-              responsiveFullWidth={false}
-              roleMode="group"
-              idBase="perf-tps-mode"
-            />
-          ) : (
+          {panelMode === 'scatter' ? (
             <div className={panelStyles.scatterControlGroup} data-testid="scatter-scale-tabs">
               <SegmentedTabs
                 items={scatterScaleTabs}
@@ -1914,7 +2043,7 @@ export function PerformanceChart({
                 </span>
               ) : null}
             </div>
-          )}
+          ) : null}
         </div>
       </div>
 

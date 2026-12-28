@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useRequestMonitoringAvailability } from '@/hooks/useRequestMonitoringAvailability';
 import { useIsRouteActive } from '@/router/routeActivity';
 import { monitoringAnalyticsApi, type AnalyticsSessionDetailResponse, type AnalyticsSessionRow, type AnalyticsSessionSection, type AnalyticsSessionsResponse, type UsageServiceApiError } from '@/services/api/usageService';
+import { trackSwrActivity } from '@/services/cache/swrCache';
 import { useAuthStore } from '@/stores';
 import { buildUsageAnalyticsTelemetryFilters, getUsagePresentationRangeScopeKey } from '../model/filters';
 import type { UseUsageAnalyticsReturn } from './useUsageAnalytics';
@@ -118,12 +119,12 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     const { current: previous, row: previousRow } = refreshContext.current;
     const sameListView = Boolean(previous && previous.sort === sort && previous.pageSize === pageSize);
     const selectedKey = previousRow?.reconcile_key;
-    void monitoringAnalyticsApi.getAnalyticsSessions(serviceBase, managementKey, {
+    void trackSwrActivity(monitoringAnalyticsApi.getAnalyticsSessions(serviceBase, managementKey, {
       from_ms: fromMs, to_ms: toMs, timezone: usage.browserTimeZone,
       filters: JSON.parse(filterJson), search_query: searchQuery || undefined,
       sort, limit: pageSize,
       page: sameListView && previous && previous.page > 0 ? previous.page + 1 : undefined, selected_key: selectedKey,
-    }, controller.signal).then((response) => {
+    }, controller.signal)).then((response) => {
       if (!live || currentIdentity.current !== requestIdentity) return;
       const page = Math.max(0, (response.page ?? 1) - 1);
       setSelected((selected) => {
@@ -147,7 +148,7 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     if (!active || !sessionRef) return;
     const controller = new AbortController();
     let live = true;
-    void monitoringAnalyticsApi.getAnalyticsSessionDetail(serviceBase, managementKey, { session_ref: sessionRef, section, limit: 25 }, controller.signal)
+    void trackSwrActivity(monitoringAnalyticsApi.getAnalyticsSessionDetail(serviceBase, managementKey, { session_ref: sessionRef, section, limit: 25 }, controller.signal))
       .then((response) => {
         if (!live || currentDetailScope.current !== detailScope) return;
         setDetail({ scope: detailScope, section, pages: [response], page: 0 });
@@ -179,7 +180,7 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     const identity = requestIdentity;
     setListStatus({ key: identity, failure: null, pending: true });
     const stillCurrent = () => !controller.signal.aborted && currentIdentity.current === identity;
-    void monitoringAnalyticsApi.getAnalyticsSessions(serviceBase, managementKey, { cursor, limit: pageSize }, controller.signal)
+    void trackSwrActivity(monitoringAnalyticsApi.getAnalyticsSessions(serviceBase, managementKey, { cursor, limit: pageSize }, controller.signal))
       .then((response) => {
         if (!stillCurrent()) return;
         setSnapshot((previous) => previous === current ? { ...current, pages: { ...current.pages, [next]: response }, page: next } : previous);
@@ -202,7 +203,7 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     detailController.current = controller;
     setDetailStatus({ key: detailScope, failure: null, pending: true });
     const stillCurrent = () => !controller.signal.aborted && currentDetailScope.current === detailScope;
-    void monitoringAnalyticsApi.getAnalyticsSessionDetail(serviceBase, managementKey, { session_ref: row.ref, section, cursor, limit: 25 }, controller.signal)
+    void trackSwrActivity(monitoringAnalyticsApi.getAnalyticsSessionDetail(serviceBase, managementKey, { session_ref: row.ref, section, cursor, limit: 25 }, controller.signal))
       .then((response) => {
         if (!stillCurrent()) return;
         setDetail((previous) => previous === visibleDetail ? { ...visibleDetail, pages: [...visibleDetail.pages, response], page: next } : previous);

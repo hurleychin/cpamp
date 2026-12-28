@@ -1930,9 +1930,12 @@ func TestAnalyticsCubeCacheSimProvenanceWorkBudgetAndNarrowFilter(t *testing.T) 
 		t.Fatalf("in-budget narrow sums = calls=%.0f priced=%.0f sim=%.0f actual=%.4f noCache=%.4f, want 2/2/2/3.84/6.0",
 			inBudgetSums[6], inBudgetSums[16], inBudgetSums[25], inBudgetSums[26], inBudgetSums[27])
 	}
+	if inBudgetResp.Pricing.CacheSimUnavailableReason != "" {
+		t.Fatalf("in-budget CacheSimUnavailableReason = %q, want empty", inBudgetResp.Pricing.CacheSimUnavailableReason)
+	}
 
 	// 2. Exceeding raw-event work budget: cube query still succeeds with full calls/pricing,
-	//    while gracefully marking cache simulation unavailable (sim_calls=0).
+	//    while gracefully marking cache simulation unavailable (sim_calls=0) with reason.
 	origRawBudget := cubeCacheSimProvenanceRawEventBudget
 	cubeCacheSimProvenanceRawEventBudget = 5
 	t.Cleanup(func() { cubeCacheSimProvenanceRawEventBudget = origRawBudget })
@@ -1949,8 +1952,9 @@ func TestAnalyticsCubeCacheSimProvenanceWorkBudgetAndNarrowFilter(t *testing.T) 
 		t.Fatalf("over-budget narrow sums = calls=%.0f priced=%.0f sim=%.0f actual=%.4f noCache=%.4f, want 2/2/0/0/0",
 			overBudgetSums[6], overBudgetSums[16], overBudgetSums[25], overBudgetSums[26], overBudgetSums[27])
 	}
-
-	// 3. Under the same lowered distinct-key cap (2 < 8 unrelated invalid keys):
+	if overBudgetResp.Pricing.CacheSimUnavailableReason != "budget_exceeded" {
+		t.Fatalf("over-budget CacheSimUnavailableReason = %q, want budget_exceeded", overBudgetResp.Pricing.CacheSimUnavailableReason)
+	}
 	//    - narrow API-key request stays scoped to key-narrow and still simulates both calls;
 	//    - broad unfiltered request hits the key cap and gracefully degrades simulation to 0.
 	cubeCacheSimProvenanceRawEventBudget = origRawBudget
@@ -1982,6 +1986,9 @@ func TestAnalyticsCubeCacheSimProvenanceWorkBudgetAndNarrowFilter(t *testing.T) 
 	if overKeySums[6] != 10 || overKeySums[25] != 0 || overKeySums[26] != 0 || overKeySums[27] != 0 {
 		t.Fatalf("over-key-cap sums = calls=%.0f sim=%.0f actual=%.4f noCache=%.4f, want 10/0/0/0",
 			overKeySums[6], overKeySums[25], overKeySums[26], overKeySums[27])
+	}
+	if overKeyCapResp.Pricing.CacheSimUnavailableReason != "key_limit" {
+		t.Fatalf("over-key-cap CacheSimUnavailableReason = %q, want key_limit", overKeyCapResp.Pricing.CacheSimUnavailableReason)
 	}
 }
 

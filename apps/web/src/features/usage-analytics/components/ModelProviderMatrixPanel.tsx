@@ -253,7 +253,7 @@ export function ModelProviderMatrixPanel({
   onDimensionChange,
   viewMode: controlledViewMode,
   onViewModeChange,
-  tpsMode = 'exclude_ttft',
+  tpsMode = 'include_ttft',
   isTransitioning = false,
   compareSeriesBy,
   selectedCompareKeys = [],

@@ -1,9 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  MetricSummaryCard,
-  type MetricSummaryCardAccent,
-} from '@/components/common/MetricSummaryCard';
+import type { MetricSummaryCardAccent } from '@/components/common/MetricSummaryCard';
 import { ModelPriceAttentionLink } from '@/features/model-price-attention';
 import type {
   AnalyticsComparisonMetric,
@@ -112,20 +109,42 @@ function TileSparkline({
   const span = scaleMax - scaleMin;
 
   const denom = Math.max(points.length - 1, 1);
-  const coords = validEntries.map(([idx, v]) => {
+  const segments: Array<Array<readonly [number, number]>> = [];
+  let currentSeg: Array<readonly [number, number]> = [];
+  for (let idx = 0; idx < points.length; idx += 1) {
+    const v = points[idx];
+    if (v === null || !Number.isFinite(v)) {
+      if (currentSeg.length > 0) {
+        segments.push(currentSeg);
+        currentSeg = [];
+      }
+      continue;
+    }
     const x = padX + (idx / denom) * innerW;
     const norm = span > 0 ? Math.min(1, Math.max(0, (v - scaleMin) / span)) : 0.5;
     const y = padTop + (1 - norm) * innerH;
-    return [Number(x.toFixed(1)), Number(y.toFixed(1))] as const;
-  });
-
-  const linePath = coords
-    .map(([x, y], idx) => `${idx === 0 ? 'M' : 'L'}${x} ${y}`)
-    .join(' ');
-  const firstX = coords[0][0];
-  const [lastX, lastY] = coords[coords.length - 1];
-  const areaPath = `${linePath} L${lastX} ${height} L${firstX} ${height} Z`;
-
+    currentSeg.push([Number(x.toFixed(1)), Number(y.toFixed(1))] as const);
+  }
+  if (currentSeg.length > 0) {
+    segments.push(currentSeg);
+  }
+  const paths: string[] = [];
+  const areas: string[] = [];
+  const soloDots: Array<readonly [number, number]> = [];
+  for (const seg of segments) {
+    if (seg.length === 1) {
+      soloDots.push(seg[0]);
+      continue;
+    }
+    const linePath = seg.map(([x, y], idx) => `${idx === 0 ? 'M' : 'L'}${x} ${y}`).join(' ');
+    const firstX = seg[0][0];
+    const lastX = seg[seg.length - 1][0];
+    paths.push(linePath);
+    areas.push(`${linePath} L${lastX} ${height} L${firstX} ${height} Z`);
+  }
+  const lastSeg = segments[segments.length - 1];
+  const [lastX, lastY] = lastSeg[lastSeg.length - 1];
+  const gradId = `headline-spark-${id}`;
   return (
     <svg
       className={styles.headlineSparkline}
@@ -134,20 +153,29 @@ function TileSparkline({
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="currentColor" stopOpacity="0.16" />
-          <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.2" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0.01" />
         </linearGradient>
       </defs>
-      <path d={areaPath} fill={`url(#${id})`} />
-      <path
-        d={linePath}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      {areas.map((d, idx) => (
+        <path key={`a-${idx}`} d={d} fill={`url(#${gradId})`} />
+      ))}
+      {paths.map((d, idx) => (
+        <path
+          key={`l-${idx}`}
+          d={d}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      ))}
+      {soloDots.map(([cx, cy], idx) => (
+        <circle key={`d-${idx}`} cx={cx} cy={cy} r="1.5" fill="currentColor" />
+      ))}
       <circle cx={lastX} cy={lastY} r="2" fill="currentColor" />
     </svg>
   );
@@ -504,54 +532,52 @@ export function HeadlineMetricTiles({
                 data-testid={`headline-tile-${tile.key}`}
                 onClick={() => onSelectMetric(tile.key)}
               />
-              <div
-                className={[
-                  styles.headlineTopGroup,
-                  hasSpark || deltaInfo ? styles.headlineTopGroupWithAux : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-              >
-                <MetricSummaryCard
-                  className={styles.headlineCard}
-                  density="compact"
-                  accent={tile.accent}
-                  label={tile.label}
-                  value={tile.value}
-                  valueTitle={exactValue ?? undefined}
-                  headerAccessory={tile.headerAccessory}
-                  meta=""
-                />
-                {hasSpark || deltaInfo ? (
-                  <div className={styles.headlineValueAux}>
-                    {deltaInfo ? (
-                      <span
-                        className={styles.headlineDeltaPill}
-                        data-trend={deltaInfo.tone}
-                        id={`${tileId}-delta`}
-                        title={deltaInfo.tooltip}
-                      >
-                        {deltaInfo.arrow === 'up' ? (
-                          <span className={styles.headlineDeltaArrow} aria-hidden="true">
-                            ↑
-                          </span>
-                        ) : deltaInfo.arrow === 'down' ? (
-                          <span className={styles.headlineDeltaArrow} aria-hidden="true">
-                            ↓
-                          </span>
-                        ) : null}
-                        <span>{deltaInfo.text}</span>
-                      </span>
-                    ) : null}
-                    {hasSpark && tile.sparkPoints ? (
-                      <TileSparkline
-                        id={`${tileId}-spark`}
-                        points={tile.sparkPoints}
-                        scaleMode={tile.sparkScaleMode ?? 'zero-floor'}
-                      />
-                    ) : null}
-                  </div>
-                ) : null}
+              <div className={styles.headlineTopGroup}>
+                <div className={styles.headlineHeaderRow}>
+                  <span className={styles.headlineLabel} data-metric-summary-label>
+                    {tile.label}
+                  </span>
+                  {tile.headerAccessory}
+                </div>
+                <div className={styles.headlineValueRow}>
+                  <strong
+                    className={styles.headlineValue}
+                    data-metric-summary-value
+                    title={exactValue ?? undefined}
+                  >
+                    {tile.value}
+                  </strong>
+                  {hasSpark || deltaInfo ? (
+                    <div className={styles.headlineValueAux}>
+                      {deltaInfo ? (
+                        <span
+                          className={styles.headlineDeltaPill}
+                          data-trend={deltaInfo.tone}
+                          id={`${tileId}-delta`}
+                          title={deltaInfo.tooltip}
+                        >
+                          {deltaInfo.arrow === 'up' ? (
+                            <span className={styles.headlineDeltaArrow} aria-hidden="true">
+                              ↑
+                            </span>
+                          ) : deltaInfo.arrow === 'down' ? (
+                            <span className={styles.headlineDeltaArrow} aria-hidden="true">
+                              ↓
+                            </span>
+                          ) : null}
+                          <span>{deltaInfo.text}</span>
+                        </span>
+                      ) : null}
+                      {hasSpark && tile.sparkPoints ? (
+                        <TileSparkline
+                          id={`${tileId}-spark`}
+                          points={tile.sparkPoints}
+                          scaleMode={tile.sparkScaleMode ?? 'zero-floor'}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               </div>
               {exactValue ? (
                 <span className={styles.headlineExactValue} aria-hidden="true">

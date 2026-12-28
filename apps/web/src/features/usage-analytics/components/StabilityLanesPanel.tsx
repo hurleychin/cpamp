@@ -49,6 +49,50 @@ const STABILITY_FAILURE_LANES = ANALYTICS_TELEMETRY_FAILURE_LANES;
 type StabilityFailureLane = AnalyticsTelemetryFailureLane;
 
 const DEFAULT_FAILURE_LIMIT = 10;
+const MAX_VISIBLE_REASON_CHIPS = 3;
+
+type ReasonTone = 'danger' | 'warn' | 'canceled' | 'neutral';
+
+interface ReasonPillEntry {
+  key: string;
+  label: string;
+  count: number;
+  tone: ReasonTone;
+  tooltip: string;
+}
+
+const classifyStatusTone = (code: string): ReasonTone => {
+  const normalized = code.trim();
+  if (normalized === '429') return 'warn';
+  if (normalized === '499') return 'canceled';
+  if (/^5\d{2}$/.test(normalized)) return 'danger';
+  return 'neutral';
+};
+
+const classifyFailCodeTone = (code: string): ReasonTone => {
+  const normalized = code.trim().toLowerCase();
+  if (normalized.includes('429') || normalized.includes('rate_limit')) return 'warn';
+  if (normalized.includes('499') || normalized.includes('cancel') || normalized.includes('abort')) {
+    return 'canceled';
+  }
+  if (
+    normalized.includes('5xx') ||
+    normalized.includes('gateway') ||
+    normalized.includes('upstream') ||
+    normalized.includes('server') ||
+    normalized.includes('timeout')
+  ) {
+    return 'danger';
+  }
+  return 'neutral';
+};
+
+const REASON_TONE_CLASS: Record<ReasonTone, string> = {
+  danger: panelStyles.reasonChipDanger,
+  warn: panelStyles.reasonChipWarn,
+  canceled: panelStyles.reasonChipCanceled,
+  neutral: panelStyles.reasonChipNeutral,
+};
 
 const pad2 = (value: number): string => String(value).padStart(2, '0');
 
@@ -56,6 +100,7 @@ const formatCompactDateTime = (timestampMs: number): string => {
   const date = new Date(timestampMs);
   return `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 };
+
 type StabilityChartOption = ComposeOption<
   BarSeriesOption | GridComponentOption | TooltipComponentOption | LegendComponentOption
 >;
@@ -100,6 +145,7 @@ export function StabilityLanesPanel({
   const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
   const palette = getDataPalette(resolvedTheme);
   const [expanded, setExpanded] = useState(false);
+  const [expandedReasonRows, setExpandedReasonRows] = useState<Record<string, boolean>>({});
   const [enabledLanes, setEnabledLanes] = useState<Record<StabilityFailureLane, boolean>>({
     rate_limit_429: true,
     upstream_5xx: true,
@@ -477,12 +523,53 @@ export function StabilityLanesPanel({
                     group.credential && group.credential !== '-'
                       ? resolveCredentialMetadata(group.credential, credentialDisplayContext).label
                       : '';
-                  const statusEntries = Object.entries(group.status_code_counts ?? {}).sort(
-                    (a, b) => b[1] - a[1]
-                  );
-                  const failCodeEntries = Object.entries(group.fail_code_counts ?? {}).sort(
-                    (a, b) => b[1] - a[1]
-                  );
+                  const statusEntries = Object.entries(group.status_code_counts ?? {})
+                    .filter(([code, count]) => code.trim() !== '' && count > 0)
+                    .sort((a, b) => b[1] - a[1]);
+                  const failCodeEntries = Object.entries(group.fail_code_counts ?? {})
+                    .filter(([code, count]) => code.trim() !== '' && code.trim() !== '-' && count > 0)
+                    .sort((a, b) => b[1] - a[1]);
+                  const reasonPills: ReasonPillEntry[] = [
+                    ...statusEntries.map(([code, count]) => {
+                      const trimmed = code.trim();
+                      const tone = classifyStatusTone(trimmed);
+                      const labelPrefix =
+                        trimmed === '429'
+                          ? `HTTP 429 (${t('usage_analytics.telemetry_lane_429')})`
+                          : trimmed === '499'
+                            ? `HTTP 499 (${t('usage_analytics.telemetry_lane_499')})`
+                            : /^\d{3}$/.test(trimmed)
+                              ? `HTTP ${trimmed}`
+                              : trimmed;
+                      return {
+                        key: `st-${trimmed}`,
+                        label: trimmed,
+                        count,
+                        tone,
+                        tooltip: `${labelPrefix} ×${formatCompactNumber(count)}`,
+                      };
+                    }),
+                    ...failCodeEntries.map(([code, count]) => {
+                      const trimmed = code.trim();
+                      return {
+                        key: `fc-${trimmed}`,
+                        label: trimmed,
+                        count,
+                        tone: classifyFailCodeTone(trimmed),
+                        tooltip: `${trimmed} ×${formatCompactNumber(count)}`,
+                      };
+                    }),
+                  ];
+                  const rowKey = `${group.model}-${group.provider}-${group.credential}-${idx}`;
+                  const reasonsExpanded = Boolean(expandedReasonRows[rowKey]);
+                  const hasOverflowReasons = reasonPills.length > MAX_VISIBLE_REASON_CHIPS;
+                  const visibleReasonPills = reasonsExpanded
+                    ? reasonPills
+                    : reasonPills.slice(0, MAX_VISIBLE_REASON_CHIPS);
+                  const hiddenReasonPills = hasOverflowReasons
+                    ? reasonPills.slice(MAX_VISIBLE_REASON_CHIPS)
+                    : [];
+                  const overflowTooltip = hiddenReasonPills.map((item) => item.tooltip).join(' · ');
                   const modelLabel = group.model || UNAVAILABLE_COST_DISPLAY;
                   const providerLabel =
                     group.provider && group.provider !== '-' ? group.provider : '';
@@ -536,27 +623,45 @@ export function StabilityLanesPanel({
                       </td>
                       <td>
                         <div className={panelStyles.reasonTagList}>
-                          {statusEntries.map(([code, count]) => (
+                          {visibleReasonPills.map((entry) => (
                             <span
-                              key={`st-${code}`}
-                              className={panelStyles.reasonCodeDanger}
-                              title={`${code} ×${formatCompactNumber(count)}`}
+                              key={entry.key}
+                              className={`${panelStyles.reasonChip} ${REASON_TONE_CLASS[entry.tone]}`}
+                              data-tone={entry.tone}
+                              title={entry.tooltip}
                             >
-                              {code} ×{formatCompactNumber(count)}
+                              <span className={panelStyles.reasonChipDot} aria-hidden="true" />
+                              <span className={panelStyles.reasonChipCode}>{entry.label}</span>
+                              <span className={panelStyles.reasonChipCount}>
+                                ×{formatCompactNumber(entry.count)}
+                              </span>
                             </span>
                           ))}
-                          {failCodeEntries.map(([code, count]) => (
-                            <span
-                              key={`fc-${code}`}
-                              className={panelStyles.reasonCodeWarn}
-                              title={`${code} ×${formatCompactNumber(count)}`}
+                          {hasOverflowReasons ? (
+                            <button
+                              type="button"
+                              className={`${panelStyles.reasonChip} ${panelStyles.reasonChipNeutral} ${panelStyles.reasonChipOverflow}`}
+                              title={reasonsExpanded ? undefined : overflowTooltip}
+                              aria-expanded={reasonsExpanded}
+                              aria-label={
+                                reasonsExpanded
+                                  ? t('usage_analytics.collapse_action')
+                                  : `${overflowTooltip}`
+                              }
+                              data-testid="failure-reason-overflow"
+                              onClick={() =>
+                                setExpandedReasonRows((prev) => ({
+                                  ...prev,
+                                  [rowKey]: !prev[rowKey],
+                                }))
+                              }
                             >
-                              {code} ×{formatCompactNumber(count)}
-                            </span>
-                          ))}
-                          {statusEntries.length === 0 && failCodeEntries.length === 0
-                            ? UNAVAILABLE_COST_DISPLAY
-                            : null}
+                              {reasonsExpanded
+                                ? t('usage_analytics.collapse_action')
+                                : `+${hiddenReasonPills.length}`}
+                            </button>
+                          ) : null}
+                          {reasonPills.length === 0 ? UNAVAILABLE_COST_DISPLAY : null}
                         </div>
                       </td>
                       <td

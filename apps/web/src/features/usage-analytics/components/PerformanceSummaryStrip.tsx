@@ -14,7 +14,6 @@ export interface PerformanceSummaryStripProps {
   activeView: UsagePerformanceView;
   onSelectView?: (view: UsagePerformanceView) => void;
 }
-
 const isFiniteStat = (value: number | null | undefined): value is number =>
   typeof value === 'number' && Number.isFinite(value);
 
@@ -69,7 +68,6 @@ export function PerformanceSummaryStrip({
   onSelectView,
 }: PerformanceSummaryStripProps) {
   const { t } = useTranslation();
-
   const distributionCells: DistributionCellConfig[] = [
     {
       id: 'tps',
@@ -121,11 +119,20 @@ export function PerformanceSummaryStrip({
         const markerPct = hasRange ? computeMarkerPct(minVal, avgVal, maxVal) : null;
         const isActive = activeView === cell.id;
 
+        const sampledNote = stats?.sampled
+          ? ` · ${t('usage_analytics.telemetry_sampled_tooltip_note')}`
+          : '';
         const tooltipText =
           hasSamples && stats
-            ? `${cell.title} · ${t('usage_analytics.telemetry_series_avg')} ${avgVal !== null ? cell.formatter(avgVal) : UNAVAILABLE_COST_DISPLAY} · ${cell.lowLabel} ${minVal !== null ? cell.formatter(minVal) : UNAVAILABLE_COST_DISPLAY} · ${cell.highLabel} ${maxVal !== null ? cell.formatter(maxVal) : UNAVAILABLE_COST_DISPLAY} · ${t('usage_analytics.telemetry_samples_inline', { count: formatCompactNumber(stats.samples) })}`
+            ? `${cell.title} · ${t('usage_analytics.telemetry_series_avg')} ${avgVal !== null ? cell.formatter(avgVal) : UNAVAILABLE_COST_DISPLAY} · ${cell.lowLabel} ${minVal !== null ? cell.formatter(minVal) : UNAVAILABLE_COST_DISPLAY} · ${cell.highLabel} ${maxVal !== null ? cell.formatter(maxVal) : UNAVAILABLE_COST_DISPLAY} · ${t('usage_analytics.telemetry_samples_inline', { count: formatCompactNumber(stats.samples) })}${sampledNote}`
             : t('usage_analytics.telemetry_kpi_no_samples');
         const accentClasses = ACCENT_CLASSES[cell.accent];
+        const sampleText =
+          hasSamples && stats
+            ? t('usage_analytics.telemetry_samples_inline', {
+                count: formatCompactNumber(stats.samples),
+              })
+            : t('usage_analytics.telemetry_kpi_no_samples');
         const content = (
           <>
             <div className={panelStyles.stripHeader}>
@@ -136,13 +143,7 @@ export function PerformanceSummaryStrip({
                 />
                 <span className={panelStyles.stripTitle}>{cell.title}</span>
               </span>
-              <span className={panelStyles.stripMetaCount}>
-                {hasSamples && stats
-                  ? t('usage_analytics.telemetry_samples_inline', {
-                      count: formatCompactNumber(stats.samples),
-                    })
-                  : t('usage_analytics.telemetry_kpi_no_samples')}
-              </span>
+              <span className={panelStyles.stripMetaCount}>{sampleText}</span>
             </div>
 
             <div className={panelStyles.stripHeroRow}>
@@ -183,15 +184,12 @@ export function PerformanceSummaryStrip({
                   </span>
                 </>
               ) : hasSamples && stats ? (
-                <span>
-                  {t('usage_analytics.telemetry_samples_inline', {
-                    count: formatCompactNumber(stats.samples),
-                  })}
-                </span>
+                <span>{sampleText}</span>
               ) : (
                 <span>{t('usage_analytics.telemetry_kpi_no_samples')}</span>
               )}
             </div>
+
           </>
         );
 
@@ -216,7 +214,6 @@ export function PerformanceSummaryStrip({
             </button>
           );
         }
-
         return (
           <div
             key={cell.id}
