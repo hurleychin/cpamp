@@ -1143,6 +1143,67 @@ export interface AnalyticsSessionDetailResponse {
   next_cursor: string | null;
 }
 
+export type AnalyticsRhythmMode = 'year_grid' | 'active_sessions';
+export interface AnalyticsRhythmRequest {
+  mode: AnalyticsRhythmMode;
+  from_ms: number;
+  to_ms: number;
+  granularity?: 'hour' | 'day';
+  timezone?: string;
+  filters?: MonitoringAnalyticsFilters;
+  search_query?: string;
+  search_api_key_hash?: string;
+}
+export interface AnalyticsRhythmDayBucket {
+  day_ms: number;
+  date_key?: string;
+  calls: number;
+  failed_calls: number;
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  cached_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  cost_usd: number;
+  priced_calls: number;
+  latency_sum_ms: number;
+  latency_samples: number;
+  ttft_sum_ms: number;
+  ttft_samples: number;
+  stream_calls: number;
+  stream_output_tokens: number;
+  stream_decode_ms_sum: number;
+}
+export interface AnalyticsRhythmSessionBucket {
+  bucket_ms: number;
+  active_sessions: number;
+  attributed_requests: number;
+}
+export interface AnalyticsRhythmSessionCoverage {
+  retained_requests: number;
+  attributed_requests: number;
+  unattributed_requests: number;
+  is_truncated_by_retention: boolean;
+  is_incomplete?: boolean;
+  retention_start_ms?: number | null;
+}
+export interface AnalyticsRhythmResponse {
+  mode: AnalyticsRhythmMode;
+  generated_at_ms: number;
+  window: { from_ms: number; to_ms: number; granularity: string; timezone: string };
+  first_stored_ms?: number | null;
+  coverage_start_ms?: number | null;
+  pre_cube_deleted_history?: boolean;
+  pricing?: AnalyticsCubeResponse['pricing'];
+  degraded_reason?: string;
+  unsupported_filters?: string[];
+  days?: AnalyticsRhythmDayBucket[];
+  session_buckets?: AnalyticsRhythmSessionBucket[];
+  session_coverage?: AnalyticsRhythmSessionCoverage;
+}
+
 export interface MonitoringAnalyticsEventsPageRequest {
   limit?: number;
   before_ms?: number | null;
@@ -4302,6 +4363,18 @@ export const monitoringAnalyticsApi = {
   ): Promise<AnalyticsSessionDetailResponse> => withUsageServiceError(async () => {
     const response = await usageAxios.post<AnalyticsSessionDetailResponse>(
       buildUrl(base, '/v0/management/monitoring/analytics/session-detail'), request,
+      { timeout: USAGE_SERVICE_TIMEOUT_MS, headers: authHeaders(managementKey), signal }
+    );
+    return response.data;
+  }),
+  getAnalyticsRhythm: async (
+    base: string,
+    managementKey: string | undefined,
+    request: AnalyticsRhythmRequest,
+    signal?: AbortSignal
+  ): Promise<AnalyticsRhythmResponse> => withUsageServiceError(async () => {
+    const response = await usageAxios.post<AnalyticsRhythmResponse>(
+      buildUrl(base, '/v0/management/monitoring/analytics/rhythm'), request,
       { timeout: USAGE_SERVICE_TIMEOUT_MS, headers: authHeaders(managementKey), signal }
     );
     return response.data;

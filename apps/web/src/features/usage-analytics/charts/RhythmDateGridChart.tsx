@@ -302,6 +302,15 @@ export function RhythmDateGridChart({
                   : UNAVAILABLE_COST_DISPLAY
               )
             ),
+            ...(metric !== 'activeSessions' && typeof item.activeSessions === 'number'
+              ? [
+                  tooltipRowHtml(
+                    chartTheme,
+                    escapeHtml(t('usage_analytics.rhythm_metric_activeSessions')),
+                    escapeHtml(formatCompactNumber(item.activeSessions))
+                  ),
+                ]
+              : []),
           ].join('');
           return tooltipHtml(chartTheme, rows, escapeHtml(title));
         },
@@ -557,6 +566,15 @@ export function RhythmWeekdayExtendedChart({
                 c.calls > 0 ? `${(c.failureRate * 100).toFixed(1)}%` : UNAVAILABLE_COST_DISPLAY
               )
             ),
+            ...(metric !== 'activeSessions' && typeof c.activeSessions === 'number'
+              ? [
+                  tooltipRowHtml(
+                    chartTheme,
+                    escapeHtml(t('usage_analytics.rhythm_metric_activeSessions')),
+                    escapeHtml(formatCompactNumber(c.activeSessions))
+                  ),
+                ]
+              : []),
           ].join('');
           return tooltipHtml(chartTheme, rows, escapeHtml(title));
         },

@@ -102,8 +102,11 @@ function CubeFocusList({
             primaryValue = `${item.value.toFixed(1)} tok/s`;
             secondaryStat = callsText;
             break;
+          case 'activeSessions':
+            primaryValue = compactNumber(item.value);
+            secondaryStat = callsText;
+            break;
         }
-
         const volumeParts: string[] = [];
         const qualityParts: string[] = [];
         const successRatePct =
@@ -117,6 +120,7 @@ function CubeFocusList({
           metric !== 'cacheHitRate' &&
           metric !== 'avgTtftMs' &&
           metric !== 'avgTps' &&
+          metric !== 'activeSessions' &&
           metric !== 'failureRate'
         ) {
           volumeParts.push(callsText);

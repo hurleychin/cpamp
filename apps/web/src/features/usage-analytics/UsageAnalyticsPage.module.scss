@@ -4575,6 +4575,50 @@
   font-weight: 600;
 }
 
+.rhythmYearSelector {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rhythmYearScrollFrame {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.rhythmYearCanvasWrap {
+  min-width: 720px;
+}
+
+.rhythmNoticeBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--app-radius-sm);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.rhythmNoticeWarn {
+  border-color: color-mix(in srgb, var(--warning-color) 36%, var(--border-secondary));
+  background: color-mix(in srgb, var(--warning-color) 8%, var(--bg-primary));
+  color: var(--text-primary);
+}
+
+.rhythmNoticeLead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .rhythmStateLegend,
 .rhythmHealthLegend,
 .rhythmHealthLegendInline {

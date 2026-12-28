@@ -72,6 +72,10 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 		h.handleAnalyticsSessionDetail(w, r)
 		return
 	}
+	if path == analyticsRhythmPath {
+		h.handleAnalyticsRhythm(w, r)
+		return
+	}
 	if path != "/v0/management/monitoring/analytics" {
 		response.MethodNotAllowed(w)
 		return

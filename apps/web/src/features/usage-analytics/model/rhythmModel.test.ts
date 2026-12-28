@@ -1,14 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { CUBE_COL } from './cubePivot';
 import {
+  buildRhythmYearGrid,
   classifyRhythmCellStatus,
   computeRhythmBucketContributors,
   computeRhythmCoaxialTimeline,
   computeRhythmDateGrid,
+  computeRhythmHighlightsForMetric,
   computeRhythmHighlightsFromCube,
   computeRhythmSummaryMetrics,
   computeRhythmWeekdayHourExtended,
   getRhythmMetricValue,
+  mergeRhythmActiveSessionsIntoBuckets,
+  mergeRhythmActiveSessionsIntoDateGrid,
+  mergeRhythmActiveSessionsIntoWeekdayGrid,
+  resolveRhythmYearBounds,
 } from './rhythmModel';
 
 const HOUR_MS = 3_600_000;
@@ -475,5 +481,195 @@ describe('rhythmModel (UA-07 / AC-07)', () => {
     expect(contrib.models[0].calls).toBe(20);
     expect(contrib.models[0].sharePct).toBeCloseTo((20 / 30) * 100, 4);
     expect(contrib.providers[1].name).toBe('openai');
+  });
+
+  it('resolves rolling 365-day and calendar-year bounds accurately', () => {
+    const nowMs = Date.UTC(2026, 11, 28, 15, 30, 0);
+    const rolling = resolveRhythmYearBounds('rolling365', 'UTC', nowMs);
+    expect(rolling.fromMs).toBe(Date.UTC(2025, 11, 29, 0, 0, 0));
+    expect(rolling.toMs).toBe(Date.UTC(2026, 11, 29, 0, 0, 0));
+    expect((rolling.toMs - rolling.fromMs) / DAY_MS).toBe(365);
+
+    const cal2024 = resolveRhythmYearBounds(2024, 'UTC', nowMs);
+    expect((cal2024.toMs - cal2024.fromMs) / DAY_MS).toBe(366);
+    const cal2026 = resolveRhythmYearBounds(2026, 'UTC', nowMs);
+    expect((cal2026.toMs - cal2026.fromMs) / DAY_MS).toBe(365);
+  });
+
+  it('builds annual contribution grid with cell states and merges activeSessions', () => {
+    const bounds = resolveRhythmYearBounds(2026, 'UTC');
+    const dayBeforeStorage = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const firstStoredMs = Date.UTC(2026, 0, 10, 0, 0, 0);
+    const activeDay = Date.UTC(2026, 5, 15, 0, 0, 0);
+    const failedDay = Date.UTC(2026, 5, 16, 0, 0, 0);
+    const nowMs = Date.UTC(2026, 6, 1, 12, 0, 0);
+
+    const grid = buildRhythmYearGrid(
+      [
+        {
+          day_ms: activeDay,
+          calls: 12,
+          failed_calls: 1,
+          total_tokens: 6000,
+          input_tokens: 4000,
+          output_tokens: 2000,
+          reasoning_tokens: 0,
+          cached_tokens: 1000,
+          cache_read_tokens: 1000,
+          cache_creation_tokens: 0,
+          cost_usd: 0.42,
+          priced_calls: 12,
+          latency_sum_ms: 1200,
+          latency_samples: 12,
+          ttft_sum_ms: 600,
+          ttft_samples: 12,
+          stream_calls: 10,
+          stream_output_tokens: 1800,
+          stream_decode_ms_sum: 9000,
+        },
+        {
+          day_ms: failedDay,
+          calls: 3,
+          failed_calls: 3,
+          total_tokens: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          reasoning_tokens: 0,
+          cached_tokens: 0,
+          cache_read_tokens: 0,
+          cache_creation_tokens: 0,
+          cost_usd: 0,
+          priced_calls: 0,
+          latency_sum_ms: 0,
+          latency_samples: 0,
+          ttft_sum_ms: 0,
+          ttft_samples: 0,
+          stream_calls: 0,
+          stream_output_tokens: 0,
+          stream_decode_ms_sum: 0,
+        },
+      ],
+      bounds,
+      {
+        timeZone: 'UTC',
+        nowMs,
+        firstStoredMs,
+        sessionCounts: new Map([[activeDay, 4]]),
+      }
+    );
+
+    expect(grid.dailyCells).toHaveLength(365);
+    expect(grid.coaxialBuckets).toHaveLength(365);
+    expect(grid.dailyCells.find((c) => c.bucketMs === dayBeforeStorage)?.status).toBe(
+      'before_storage'
+    );
+    const activeCell = grid.dailyCells.find((c) => c.bucketMs === activeDay);
+    expect(activeCell?.status).toBe('active');
+    expect(activeCell?.activeSessions).toBe(4);
+    expect(activeCell ? getRhythmMetricValue(activeCell, 'activeSessions') : null).toBe(4);
+    expect(grid.dailyCells.find((c) => c.bucketMs === failedDay)?.status).toBe('all_failed');
+    expect(grid.dailyCells[grid.dailyCells.length - 1]?.status).toBe('future');
+
+    const highlights = computeRhythmHighlightsForMetric(
+      grid.coaxialBuckets,
+      'activeSessions',
+      false
+    );
+    expect(highlights).toHaveLength(1);
+    expect(highlights[0].bucketMs).toBe(activeDay);
+    expect(highlights[0].value).toBe(4);
+  });
+
+  it('merges on-demand activeSessions counts across buckets, date grid, and weekday grid', () => {
+    const b0 = Date.UTC(2026, 11, 25, 10, 0, 0);
+    const b1 = b0 + HOUR_MS;
+    const rows = [
+      makeCubeRow(b0, { CALLS: 5, TOTAL_TOKENS: 500 }),
+      makeCubeRow(b1, { CALLS: 3, TOTAL_TOKENS: 300 }),
+    ];
+    const opts = {
+      bounds: { fromMs: b0, toMs: b1 + HOUR_MS },
+      granularity: 'hour' as const,
+      timeZone: 'UTC',
+      nowMs: b1 + 2 * HOUR_MS,
+    };
+    const buckets = computeRhythmCoaxialTimeline(rows, opts);
+    const dateGrid = computeRhythmDateGrid(rows, opts);
+    const weekday = computeRhythmWeekdayHourExtended(rows, opts);
+    const counts = new Map<number, number>([
+      [b0, 3],
+      [b1, 2],
+    ]);
+
+    const mergedBuckets = mergeRhythmActiveSessionsIntoBuckets(buckets, counts);
+    expect(mergedBuckets[0].activeSessions).toBe(3);
+    expect(mergedBuckets[1].activeSessions).toBe(2);
+
+    const mergedDate = mergeRhythmActiveSessionsIntoDateGrid(dateGrid, counts);
+    expect(mergedDate?.cells.find((c) => c.bucketMs === b0)?.activeSessions).toBe(3);
+
+    const mergedWeekday = mergeRhythmActiveSessionsIntoWeekdayGrid(weekday, buckets, counts);
+    const slot0 = mergedWeekday.find(
+      (c) => c.weekday === buckets[0].weekday && c.hour === buckets[0].hour
+    );
+    expect(slot0?.activeSessions).toBe(3);
+  });
+
+  it('preserves distinct civil days across midnight DST spring-forward gaps (America/Santiago 2025-09-07)', () => {
+    const tz = 'America/Santiago';
+    const bounds = resolveRhythmYearBounds(2025, tz);
+    const sep6Ms = Date.UTC(2025, 8, 6, 4, 0, 0);
+    const sep7Ms = Date.UTC(2025, 8, 7, 4, 0, 0);
+    const baseDay = {
+      failed_calls: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      reasoning_tokens: 0,
+      cached_tokens: 0,
+      cache_read_tokens: 0,
+      cache_creation_tokens: 0,
+      cost_usd: 0,
+      priced_calls: 0,
+      latency_sum_ms: 0,
+      latency_samples: 0,
+      ttft_sum_ms: 0,
+      ttft_samples: 0,
+      stream_calls: 0,
+      stream_output_tokens: 0,
+      stream_decode_ms_sum: 0,
+    };
+    const grid = buildRhythmYearGrid(
+      [
+        { ...baseDay, day_ms: sep6Ms, date_key: '2025-09-06', calls: 11, total_tokens: 111 },
+        { ...baseDay, day_ms: sep7Ms, date_key: '2025-09-07', calls: 22, total_tokens: 222 },
+      ],
+      bounds,
+      { timeZone: tz, nowMs: Date.UTC(2025, 11, 31, 12, 0, 0) }
+    );
+    expect(grid.dailyCells).toHaveLength(365);
+    const sep6Cell = grid.dailyCells.find((c) => c.dateKey === '2025-09-06');
+    const sep7Cell = grid.dailyCells.find((c) => c.dateKey === '2025-09-07');
+    expect(sep6Cell?.calls).toBe(11);
+    expect(sep6Cell?.bucketMs).toBe(sep6Ms);
+    expect(sep6Cell?.bucketEndMs).toBe(sep7Ms);
+    expect(sep7Cell?.calls).toBe(22);
+    expect(sep7Cell?.bucketMs).toBe(sep7Ms);
+    expect((sep7Cell!.bucketEndMs - sep7Cell!.bucketMs) / HOUR_MS).toBe(23);
+
+    // When preCubeDeletedHistory is true, empty days between surviving days are marked unknown (before_storage), not zero traffic.
+    const gapGrid = buildRhythmYearGrid(
+      [
+        { ...baseDay, day_ms: Date.UTC(2025, 0, 10), date_key: '2025-01-10', calls: 5, total_tokens: 50 },
+        { ...baseDay, day_ms: Date.UTC(2025, 0, 12), date_key: '2025-01-12', calls: 7, total_tokens: 70 },
+      ],
+      resolveRhythmYearBounds(2025, 'UTC'),
+      {
+        timeZone: 'UTC',
+        nowMs: Date.UTC(2025, 5, 1, 0, 0, 0),
+        firstStoredMs: Date.UTC(2025, 0, 10),
+        preCubeDeletedHistory: true,
+      }
+    );
+    expect(gapGrid.dailyCells.find((c) => c.dateKey === '2025-01-11')?.status).toBe('before_storage');
   });
 });

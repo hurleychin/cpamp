@@ -34,6 +34,7 @@ export interface RhythmBucketDetailPanelProps {
   pricingUnavailable: boolean;
   tokenScope: UsageTokenAnatomyScope;
   fromTimelineSlot?: boolean;
+  hideContributors?: boolean;
   siblingBuckets?: ReadonlyArray<RhythmCoaxialBucket>;
   onSelectSiblingBucket?: (bucketMs: number) => void;
   onClear: () => void;
@@ -120,6 +121,7 @@ export function RhythmBucketDetailPanel({
   pricingUnavailable,
   tokenScope,
   fromTimelineSlot = false,
+  hideContributors = false,
   siblingBuckets,
   onSelectSiblingBucket,
   onClear,
@@ -255,6 +257,14 @@ export function RhythmBucketDetailPanel({
             }`
           : UNAVAILABLE_COST_DISPLAY,
     },
+    ...(typeof bucket.activeSessions === 'number'
+      ? [
+          {
+            label: t('usage_analytics.rhythm_metric_activeSessions'),
+            value: formatCompactNumber(bucket.activeSessions),
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -321,7 +331,7 @@ export function RhythmBucketDetailPanel({
         ))}
       </div>
 
-      {bucket.calls > 0 ? (
+      {!hideContributors && bucket.calls > 0 ? (
         <div className={styles.rhythmDetailContributorsStack}>
           <ContributorSection
             title={t('usage_analytics.heatmap_top_models')}
