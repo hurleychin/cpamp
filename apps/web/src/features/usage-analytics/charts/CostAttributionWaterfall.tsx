@@ -178,7 +178,7 @@ export function CostAttributionWaterfall({
         }
         return item.otherCount && item.otherCount > 0
           ? t('usage_analytics.cost_attribution_other_count', { count: item.otherCount })
-          : t('usage_analytics.cost_attribution_other');
+          : t('usage_analytics.cost_attribution_others');
       }
       if (!item.key && (!item.label || item.label === 'Unknown')) {
         return t('usage_analytics.cost_attribution_unknown_entity');

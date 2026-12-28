@@ -452,7 +452,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
 
               {state.detailFailure && (
                 <p role="alert" className={styles.notice}>
-                  <span>{t(`usage_analytics.sessions_error_${state.detailFailure}`)}</span>
+                  <span>{t(`usage_analytics.sessions_error_${state.detailFailure === 'other' ? 'generic' : state.detailFailure}`)}</span>
                   <Button
                     size="sm"
                     variant="secondary"

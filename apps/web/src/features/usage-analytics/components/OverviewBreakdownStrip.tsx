@@ -125,7 +125,7 @@ export function OverviewBreakdownStrip({
     [t]
   );
 
-  const otherLabel = t('usage_analytics.breakdown_other');
+  const otherLabel = t('usage_analytics.breakdown_others');
   const costUnavailable =
     metrics.pricingUnavailable || metrics.pricedCalls === 0 || metrics.costUsd === null;
 

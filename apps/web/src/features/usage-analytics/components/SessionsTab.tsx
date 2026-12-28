@@ -169,7 +169,7 @@ export function SessionsTab({ state }: { state: ReturnType<typeof useSessions> }
     <section className={styles.root} data-testid="sessions-tab" aria-busy={state.loading || undefined}>
       {state.failure ? (
         <div role="alert" className={styles.notice}>
-          <span>{t(`usage_analytics.sessions_error_${state.failure}`)}</span>
+          <span>{t(`usage_analytics.sessions_error_${state.failure === 'other' ? 'generic' : state.failure}`)}</span>
           <Button size="sm" variant="secondary" onClick={state.retry}>{t('common.refresh')}</Button>
         </div>
       ) : null}
