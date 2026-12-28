@@ -41,17 +41,6 @@ vi.mock('@/stores', () => ({
     selector({ resolvedTheme: 'light' }),
 }));
 
-vi.mock('../charts/RhythmYearGridChart', () => ({
-  RhythmYearGridChart: ({
-    grid,
-    metric,
-  }: {
-    grid: { dailyCells: unknown[] };
-    metric: string;
-  }) => (
-    <div data-testid="mock-year-grid" data-metric={metric} data-days={grid.dailyCells.length} />
-  ),
-}));
 
 vi.mock('../charts/RhythmDateGridChart', () => ({
   RhythmDateGridChart: ({ metric }: { metric: string }) => (
@@ -198,11 +187,13 @@ const makeUsage = (overrides: Partial<UseUsageAnalyticsReturn> = {}): UseUsageAn
   } as unknown as UseUsageAnalyticsReturn;
 };
 
-describe('HeatmapTab (UA-07 year grid & activeSessions)', () => {
+describe('HeatmapTab (UA-07 current window, activeSessions & transitions)', () => {
   let renderer: ReactTestRenderer | null = null;
   let rhythmSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-28T12:00:00Z'));
     rhythmSpy = vi.spyOn(monitoringAnalyticsApi, 'getAnalyticsRhythm');
   });
 
@@ -213,101 +204,37 @@ describe('HeatmapTab (UA-07 year grid & activeSessions)', () => {
       });
       renderer = null;
     }
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  it('does not fetch year_grid or active_sessions until explicitly activated', async () => {
+  it('does not fetch active_sessions on initial render and keeps controls scoped to current window', async () => {
     const usage = makeUsage();
     await act(async () => {
       renderer = create(<HeatmapTab usage={usage} pricingUnavailable={false} />);
     });
     expect(rhythmSpy).not.toHaveBeenCalled();
-
-    const yearResponse: AnalyticsRhythmResponse = {
-      mode: 'year_grid',
-      generated_at_ms: Date.UTC(2026, 11, 28, 12, 0, 0),
-      window: {
-        from_ms: Date.UTC(2025, 11, 29, 0, 0, 0),
-        to_ms: Date.UTC(2026, 11, 29, 0, 0, 0),
-        granularity: 'day',
-        timezone: 'UTC',
-      },
-      first_stored_ms: Date.UTC(2025, 5, 1, 0, 0, 0),
-      days: [],
-    };
-    rhythmSpy.mockResolvedValueOnce(yearResponse);
-
-    const yearButton = renderer!.root.findAllByType('button').find((btn) =>
-      getText(btn).includes('usage_analytics.rhythm_view_year')
-    );
-    expect(yearButton).toBeDefined();
-
-    await act(async () => {
-      yearButton!.props.onClick();
-    });
-
-    expect(rhythmSpy).toHaveBeenCalledTimes(1);
-    expect(rhythmSpy.mock.calls[0][2]).toMatchObject({ mode: 'year_grid', timezone: 'UTC' });
-    expect(renderer!.root.findAllByProps({ 'data-testid': 'rhythm-year-selector' })).toHaveLength(1);
-    expect(renderer!.root.findAllByProps({ 'data-testid': 'mock-year-grid' })).toHaveLength(1);
-    // Year mode renders daily coaxial activity & health strip symmetrically with Date/Weekday views.
-    expect(renderer!.root.findAllByProps({ 'data-testid': 'mock-coaxial' })).toHaveLength(1);
-  });
-  it('shows unsupported filter notice with 1-click clear button in year view', async () => {
-    const setFilters = vi.fn();
-    const usage = makeUsage({ setFilters });
-    rhythmSpy.mockResolvedValueOnce({
-      mode: 'year_grid',
-      generated_at_ms: Date.UTC(2026, 11, 28, 12, 0, 0),
-      window: {
-        from_ms: Date.UTC(2025, 11, 29, 0, 0, 0),
-        to_ms: Date.UTC(2026, 11, 29, 0, 0, 0),
-        granularity: 'day',
-        timezone: 'UTC',
-      },
-      degraded_reason: 'unsupported_event_filters',
-      unsupported_filters: ['search_query'],
-      days: [],
-    });
-
-    await act(async () => {
-      renderer = create(<HeatmapTab usage={usage} pricingUnavailable={false} />);
-    });
-
-    const yearButton = renderer!.root.findAllByType('button').find((btn) =>
-      getText(btn).includes('usage_analytics.rhythm_view_year')
-    );
-    await act(async () => {
-      yearButton!.props.onClick();
-    });
-
-    expect(
-      renderer!.root.findAllByProps({ 'data-testid': 'rhythm-year-unsupported-filters-notice' })
-    ).toHaveLength(1);
-    const clearBtn = renderer!.root.findByProps({ 'data-testid': 'rhythm-year-clear-filters-btn' });
-    await act(async () => {
-      clearBtn.props.onClick();
-    });
-    // Clears only the unsupported filter reported by backend, preserving authFile & other filters.
-    expect(setFilters).toHaveBeenCalledWith({
-      searchQuery: '',
-    });
+    expect(renderer!.root.findAllByProps({ 'data-testid': 'rhythm-year-selector' })).toHaveLength(0);
+    expect(renderer!.root.findAllByProps({ 'data-testid': 'rhythm-scale-selector' })).toHaveLength(1);
   });
 
-  it('blocks Rhythm requests while API-key resolution is pending (sessionsCanFetch=false)', async () => {
+  it('blocks active_sessions requests while API-key resolution is pending (sessionsCanFetch=false)', async () => {
     const usage = makeUsage({ sessionsCanFetch: false } as Partial<UseUsageAnalyticsReturn>);
     await act(async () => {
       renderer = create(<HeatmapTab usage={usage} pricingUnavailable={false} />);
     });
-    const yearButton = renderer!.root.findAllByType('button').find((btn) =>
-      getText(btn).includes('usage_analytics.rhythm_view_year')
-    );
+    const moreTrigger = renderer!.root.findByProps({ 'data-testid': 'rhythm-more-metrics-trigger' });
     await act(async () => {
-      yearButton!.props.onClick();
+      moreTrigger.props.onClick();
+    });
+    const activeSessionsOpt = renderer!.root
+      .findAllByProps({ role: 'option' })
+      .find((opt) => getText(opt).includes('usage_analytics.rhythm_metric_activeSessions'));
+    await act(async () => {
+      activeSessionsOpt!.props.onClick();
     });
     expect(rhythmSpy).not.toHaveBeenCalled();
   });
-
   it('fetches active_sessions on demand when selected from more metrics menu', async () => {
     const usage = makeUsage();
     rhythmSpy.mockResolvedValueOnce({
@@ -353,153 +280,180 @@ describe('HeatmapTab (UA-07 year grid & activeSessions)', () => {
     });
   });
 
-  it('evicts cached year data when active_sessions receives 403 and when sessionsCanFetch drops', async () => {
+  it('evicts cached active_sessions data on 403 and when sessionsCanFetch drops', async () => {
     const usage = makeUsage();
-    const yearPayload: AnalyticsRhythmResponse = {
-      mode: 'year_grid',
+    const sessionsPayload: AnalyticsRhythmResponse = {
+      mode: 'active_sessions',
       generated_at_ms: Date.UTC(2026, 11, 28, 12, 0, 0),
-      window: { from_ms: Date.UTC(2026, 0, 1), to_ms: Date.UTC(2026, 11, 29), granularity: 'day', timezone: 'UTC' },
-      first_stored_ms: Date.UTC(2026, 0, 1),
-      coverage_start_ms: Date.UTC(2026, 0, 1),
-      days: [
-        {
-          day_ms: Date.UTC(2026, 11, 28),
-          calls: 10,
-          failed_calls: 0,
-          total_tokens: 1000,
-          input_tokens: 800,
-          output_tokens: 200,
-          reasoning_tokens: 0,
-          cached_tokens: 0,
-          cache_read_tokens: 0,
-          cache_creation_tokens: 0,
-          cost_usd: 0.2,
-          priced_calls: 10,
-          latency_sum_ms: 1000,
-          latency_samples: 10,
-          ttft_sum_ms: 200,
-          ttft_samples: 10,
-          stream_calls: 0,
-          stream_output_tokens: 0,
-          stream_decode_ms_sum: 0,
-        },
-      ],
+      window: {
+        from_ms: usage.bounds!.fromMs,
+        to_ms: usage.bounds!.toMs,
+        granularity: 'hour',
+        timezone: 'UTC',
+      },
+      session_buckets: [{ bucket_ms: usage.bounds!.fromMs, active_sessions: 3, attributed_requests: 10 }],
+      session_coverage: {
+        retained_requests: 10,
+        attributed_requests: 10,
+        unattributed_requests: 0,
+        is_truncated_by_retention: false,
+      },
     };
     const authErr = Object.assign(new Error('forbidden'), { status: 403 });
     rhythmSpy
-      .mockResolvedValueOnce(yearPayload)
+      .mockResolvedValueOnce(sessionsPayload)
       .mockRejectedValueOnce(authErr)
-      .mockResolvedValueOnce(yearPayload)
-      .mockResolvedValueOnce(yearPayload);
+      .mockResolvedValueOnce(sessionsPayload);
 
     await act(async () => {
       renderer = create(<HeatmapTab usage={usage} pricingUnavailable={false} />);
     });
-
-    // 1. Load Year view.
-    const yearBtn = renderer!.root
-      .findAllByType('button')
-      .find((b) => getText(b).includes('usage_analytics.rhythm_view_year'));
-    await act(async () => { yearBtn!.props.onClick(); });
-    expect(rhythmSpy).toHaveBeenCalledTimes(1);
-
-    // 2. Switch to Date view and trigger active_sessions -> 403 must evict Year state + cache.
-    const dateBtn = renderer!.root
-      .findAllByType('button')
-      .find((b) => getText(b).includes('usage_analytics.rhythm_view_dateHour'));
-    await act(async () => { dateBtn!.props.onClick(); });
     const moreTrigger = renderer!.root.findByProps({ 'data-testid': 'rhythm-more-metrics-trigger' });
     await act(async () => { moreTrigger.props.onClick(); });
     const activeSessionsOpt = renderer!.root
       .findAllByProps({ role: 'option' })
       .find((opt) => getText(opt).includes('usage_analytics.rhythm_metric_activeSessions'));
     await act(async () => { activeSessionsOpt!.props.onClick(); });
-    expect(rhythmSpy).toHaveBeenCalledTimes(2);
-
-    // 3. Returning to Year view must re-fetch (NOT replay evicted authorized Year data).
-    const yearBtnAgain = renderer!.root
-      .findAllByType('button')
-      .find((b) => getText(b).includes('usage_analytics.rhythm_view_year'));
-    await act(async () => { yearBtnAgain!.props.onClick(); });
-    expect(rhythmSpy).toHaveBeenCalledTimes(3);
-
-    // 4. Temporary loss of sessionsCanFetch (true -> false -> true) must evict and re-fetch.
-    await act(async () => {
-      renderer!.update(<HeatmapTab usage={{ ...usage, sessionsCanFetch: false }} pricingUnavailable={false} />);
-    });
-    await act(async () => {
-      renderer!.update(<HeatmapTab usage={{ ...usage, sessionsCanFetch: true }} pricingUnavailable={false} />);
-    });
-    expect(rhythmSpy).toHaveBeenCalledTimes(4);
-  });
-
-  it('revalidates stale Year data after a transient refresh failure when leaving and returning to Year view', async () => {
-    const usage = makeUsage({ sessionsRefreshNonce: 0 });
-    const dayBase = {
-      day_ms: Date.UTC(2026, 11, 28),
-      calls: 10,
-      failed_calls: 0,
-      total_tokens: 1000,
-      input_tokens: 800,
-      output_tokens: 200,
-      reasoning_tokens: 0,
-      cached_tokens: 0,
-      cache_read_tokens: 0,
-      cache_creation_tokens: 0,
-      cost_usd: 0.2,
-      priced_calls: 10,
-      latency_sum_ms: 1000,
-      latency_samples: 10,
-      ttft_sum_ms: 200,
-      ttft_samples: 10,
-      stream_calls: 0,
-      stream_output_tokens: 0,
-      stream_decode_ms_sum: 0,
-    };
-    const yearPayload1: AnalyticsRhythmResponse = {
-      mode: 'year_grid',
-      generated_at_ms: Date.UTC(2026, 11, 28, 12, 0, 0),
-      window: { from_ms: Date.UTC(2026, 0, 1), to_ms: Date.UTC(2026, 11, 29), granularity: 'day', timezone: 'UTC' },
-      first_stored_ms: Date.UTC(2026, 0, 1),
-      coverage_start_ms: Date.UTC(2026, 0, 1),
-      days: [dayBase],
-    };
-    const yearPayload2: AnalyticsRhythmResponse = {
-      ...yearPayload1,
-      days: [{ ...dayBase, calls: 42 }],
-    };
-    rhythmSpy
-      .mockResolvedValueOnce(yearPayload1)
-      .mockRejectedValueOnce(Object.assign(new Error('transient'), { status: 500 }))
-      .mockResolvedValueOnce(yearPayload2);
-
-    await act(async () => {
-      renderer = create(<HeatmapTab usage={usage} pricingUnavailable={false} />);
-    });
-    const yearBtn = renderer!.root
-      .findAllByType('button')
-      .find((b) => getText(b).includes('usage_analytics.rhythm_view_year'));
-    await act(async () => { yearBtn!.props.onClick(); });
     expect(rhythmSpy).toHaveBeenCalledTimes(1);
 
-    // Refresh fails with transient 500: previous data remains visible alongside error.
+    // Refresh triggers 403 -> evicts cache.
     await act(async () => {
       renderer!.update(
-        <HeatmapTab usage={makeUsage({ sessionsRefreshNonce: 1 })} pricingUnavailable={false} />
+        <HeatmapTab usage={{ ...usage, sessionsRefreshNonce: 1 }} pricingUnavailable={false} />
       );
     });
     expect(rhythmSpy).toHaveBeenCalledTimes(2);
-    expect(renderer!.root.findAllByProps({ 'data-testid': 'mock-year-grid' })).toHaveLength(1);
 
-    // Leaving Year and returning must revalidate (not treat stale fallback as current for nonce=1).
-    const dateBtn = renderer!.root
-      .findAllByType('button')
-      .find((b) => getText(b).includes('usage_analytics.rhythm_view_dateHour'));
-    await act(async () => { dateBtn!.props.onClick(); });
-    const yearBtnAgain = renderer!.root
-      .findAllByType('button')
-      .find((b) => getText(b).includes('usage_analytics.rhythm_view_year'));
-    await act(async () => { yearBtnAgain!.props.onClick(); });
+    // Temporary loss of sessionsCanFetch (true -> false -> true) must re-fetch cleanly.
+    await act(async () => {
+      renderer!.update(
+        <HeatmapTab usage={{ ...usage, sessionsRefreshNonce: 1, sessionsCanFetch: false }} pricingUnavailable={false} />
+      );
+    });
+    await act(async () => {
+      renderer!.update(
+        <HeatmapTab usage={{ ...usage, sessionsRefreshNonce: 1, sessionsCanFetch: true }} pricingUnavailable={false} />
+      );
+    });
     expect(rhythmSpy).toHaveBeenCalledTimes(3);
+  });
+  it('uses matched-height skeletons during current-window cross-scope transitions without flashing stale heatmap data', async () => {
+    const staleUsage = makeUsage({
+      rhythmCubeLoaded: false,
+      rhythmCubeLoading: true,
+      rhythmCoaxialBuckets: [],
+      rhythmDateGrid: undefined,
+      rhythmWeekdayExtended: [],
+      heatmapLoaded: true,
+      heatmapDataStale: true,
+      loading: true,
+      isTransitioning: true,
+      heatmap: [
+        {
+          weekday: 1,
+          hour: 9,
+          requestCount: 99,
+          successCount: 99,
+          failureCount: 0,
+          totalTokens: 9900,
+          estimatedCost: 1.25,
+          failureRate: 0,
+        },
+      ],
+      heatmapHighlights: {
+        requestPeaks: [
+          {
+            id: 'requestCount-1-9',
+            metric: 'requestCount',
+            value: 99,
+            point: {
+              weekday: 1,
+              hour: 9,
+              requestCount: 99,
+              successCount: 99,
+              failureCount: 0,
+              totalTokens: 9900,
+              estimatedCost: 1.25,
+              failureRate: 0,
+            },
+          },
+        ],
+        costPeaks: [],
+        failureRisks: [],
+      },
+      summary: {
+        requestCount: 99,
+        failureCount: 0,
+        successRate: 1,
+        totalTokens: 9900,
+        inputTokens: 6000,
+        outputTokens: 3900,
+        cachedTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        estimatedCost: 1.25,
+        averageCostPerCall: 1.25 / 99,
+        averageLatencyMs: 200,
+        p95LatencyMs: 300,
+        p95TtftMs: 100,
+        rpm30m: 0,
+        tpm30m: 0,
+      },
+    });
+
+    await act(async () => {
+      renderer = create(<HeatmapTab usage={staleUsage} pricingUnavailable={false} />);
+    });
+
+    const root = renderer!.root;
+    const byId = (id: string) => root.findByProps({ 'data-testid': id });
+    expect(byId('rhythm-summary-strip').props['aria-busy']).toBe(true);
+    expect(byId('rhythm-summary-strip').findAllByProps({ 'data-metric-summary-value': true })).toHaveLength(0);
+    expect(getText(byId('rhythm-summary-strip'))).not.toContain('99');
+    expect(byId('rhythm-highlights-panel').props['aria-busy']).toBe(true);
+    expect(getText(byId('rhythm-highlights-panel'))).not.toContain('usage_analytics.heatmap_peak_requests');
+    expect(byId('rhythm-weekday-skeleton')).toBeDefined();
+    expect(byId('rhythm-coaxial-skeleton')).toBeDefined();
+    expect(root.findAllByProps({ 'data-testid': 'mock-weekday-grid' })).toHaveLength(0);
+    expect(root.findAllByProps({ 'data-testid': 'mock-coaxial' })).toHaveLength(0);
+
+    // When the legacy heatmap settles first while cube is slow/pending, KPIs, weekday
+    // heatmap, and highlights publish immediately instead of blocking on cube; only the
+    // cube-only coaxial chart remains in its local skeleton.
+    await act(async () => {
+      renderer!.update(
+        <HeatmapTab
+          usage={{ ...staleUsage, heatmapDataStale: false, loading: false, isTransitioning: false }}
+          pricingUnavailable={false}
+        />
+      );
+    });
+    expect(byId('rhythm-summary-strip').props['aria-busy']).toBeUndefined();
+    expect(byId('rhythm-highlights-panel').props['aria-busy']).toBeUndefined();
+    expect(byId('mock-weekday-grid')).toBeDefined();
+    expect(byId('rhythm-coaxial-skeleton')).toBeDefined();
+
+    // When an empty day-granularity cube settles before the legacy heatmap, the weekday
+    // matrix and highlights stay in skeleton instead of flashing empty grids or 3 legacy groups.
+    await act(async () => {
+      renderer!.update(
+        <HeatmapTab
+          usage={{ ...staleUsage, rhythmCubeLoaded: true, rhythmCubeLoading: false }}
+          pricingUnavailable={false}
+          windowViewMode="weekdayHour"
+        />
+      );
+    });
+    expect(byId('rhythm-highlights-panel').props['aria-busy']).toBe(true);
+    expect(byId('rhythm-weekday-skeleton')).toBeDefined();
+    expect(root.findAllByProps({ 'data-testid': 'mock-weekday-grid' })).toHaveLength(0);
+
+    await act(async () => {
+      renderer!.update(<HeatmapTab usage={makeUsage()} pricingUnavailable={false} />);
+    });
+    expect(byId('rhythm-summary-strip').props['aria-busy']).toBeUndefined();
+    expect(byId('rhythm-highlights-panel').props['aria-busy']).toBeUndefined();
+    expect(byId('mock-weekday-grid')).toBeDefined();
+    expect(byId('mock-coaxial')).toBeDefined();
   });
 });

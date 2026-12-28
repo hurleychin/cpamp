@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MetricSummaryCardAccent } from '@/components/common/MetricSummaryCard';
+import { Skeleton } from '@/components/ui/Skeleton';
 import { UNAVAILABLE_COST_DISPLAY, formatCompactNumber } from '@/utils/usage';
 import { formatUsageUsd } from '../model/cubePivot';
 import { weekdayLabelKeys } from '../model/displayHelpers';
@@ -24,6 +25,7 @@ export interface RhythmSummaryStripProps {
   activeMetric: RhythmExtendedMetricKey;
   onSelectMetric: (metric: RhythmExtendedMetricKey) => void;
   onSelectBucketMs?: (bucketMs: number) => void;
+  loading?: boolean;
 }
 
 export function RhythmSummaryStrip({
@@ -35,9 +37,11 @@ export function RhythmSummaryStrip({
   activeMetric,
   onSelectMetric,
   onSelectBucketMs,
+  loading = false,
 }: RhythmSummaryStripProps) {
   const { t } = useTranslation();
   const weekdays = weekdayLabelKeys.map((k) => t(k));
+  const pending = loading;
 
   const cubeSummary = useMemo(
     () => computeRhythmSummaryMetrics(buckets, pricingUnavailable),
@@ -207,10 +211,7 @@ export function RhythmSummaryStrip({
       label: t('usage_analytics.rhythm_kpi_active_coverage'),
       value:
         observedSlots > 0
-          ? t('usage_analytics.rhythm_kpi_slots_ratio', {
-              active: activeSlots,
-              total: observedSlots,
-            })
+          ? t('usage_analytics.rhythm_kpi_slots_ratio', { active: activeSlots, total: observedSlots })
           : UNAVAILABLE_COST_DISPLAY,
       accent: 'teal',
       active: useSpendBasis && activeMetric === 'totalTokens',
@@ -291,8 +292,13 @@ export function RhythmSummaryStrip({
     },
   ];
 
+
   return (
-    <div className={styles.insightsOverview} data-testid="rhythm-summary-strip">
+    <div
+      className={styles.insightsOverview}
+      data-testid="rhythm-summary-strip"
+      aria-busy={pending || undefined}
+    >
       <div className={styles.headlineMetricGrid}>
         {tiles.map((tile) => (
           <div
@@ -300,34 +306,48 @@ export function RhythmSummaryStrip({
             className={styles.metricTileWrap}
             data-accent={tile.accent}
           >
-            <button
-              type="button"
-              className={styles.metricTileButton}
-              aria-pressed={tile.active}
-              aria-label={`${tile.label}: ${tile.value}`}
-              data-testid={`rhythm-kpi-${tile.key}`}
-              onClick={tile.onClick}
-            />
+            {!pending ? (
+              <button
+                type="button"
+                className={styles.metricTileButton}
+                aria-pressed={tile.active}
+                aria-label={`${tile.label}: ${tile.value}`}
+                data-testid={`rhythm-kpi-${tile.key}`}
+                onClick={tile.onClick}
+              />
+            ) : null}
             <div className={styles.headlineTopGroup}>
               <div className={styles.headlineHeaderRow}>
                 <span className={styles.headlineLabel} data-metric-summary-label>
-                  {tile.label}
+                  {pending && tile.key === 'spend'
+                    ? t('usage_analytics.rhythm_kpi_peak_spend')
+                    : tile.label}
                 </span>
-                {tile.headerRight ? (
+                {!pending && tile.headerRight ? (
                   <span className={styles.headlineHeaderMeta}>{tile.headerRight}</span>
                 ) : null}
               </div>
               <div className={styles.headlineValueRow}>
-                <strong className={styles.headlineValue} data-metric-summary-value>
-                  {tile.value}
-                </strong>
+                {pending ? (
+                  <Skeleton width="64%" height="1.725rem" />
+                ) : (
+                  <strong className={styles.headlineValue} data-metric-summary-value>
+                    {tile.value}
+                  </strong>
+                )}
               </div>
             </div>
             <div className={styles.headlineFooterRow}>
-              <span className={styles.headlineFooterLeft}>{tile.footerLeft}</span>
-              {tile.footerRight ? (
-                <span className={styles.headlineFooterRight}>{tile.footerRight}</span>
-              ) : null}
+              {pending ? (
+                <Skeleton width="48%" height="1.35em" />
+              ) : (
+                <>
+                  <span className={styles.headlineFooterLeft}>{tile.footerLeft}</span>
+                  {tile.footerRight ? (
+                    <span className={styles.headlineFooterRight}>{tile.footerRight}</span>
+                  ) : null}
+                </>
+              )}
             </div>
           </div>
         ))}

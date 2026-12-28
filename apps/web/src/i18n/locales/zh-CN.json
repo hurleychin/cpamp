@@ -5474,7 +5474,7 @@
     "operation_mismatch": "当前任务已变化，已为你刷新最新状态。"
   },
   "usage_analytics": {
-    "tab_sessions": "会话分析",
+    "tab_sessions": "会话",
     "sessions_coverage": "已归属 / 保留请求",
     "sessions_active_roots": "活跃主会话",
     "sessions_root_cost": "主会话费用",
@@ -6099,14 +6099,6 @@
     "rhythm_view_weekdayHour": "星期 × 小时",
     "rhythm_view_dateHour": "日期 × 小时",
     "rhythm_view_dailyCalendar": "按日贡献",
-    "rhythm_view_year": "年度贡献",
-    "rhythm_year_rolling_365": "近 365 天",
-    "rhythm_year_selector_aria": "年度贡献范围",
-    "rhythm_year_unsupported_filters": "年度贡献基于小时汇总立方体，不支持搜索、客户端、延迟、缓存或凭证细粒度筛选。",
-    "rhythm_year_clear_filters": "清除高级筛选",
-    "rhythm_year_cube_not_ready": "小时汇总数据正在准备中，请稍后重试。",
-    "rhythm_year_unsupported_timezone": "当前时区存在非整点偏移，年度贡献暂无法按小时立方体精确切分自然日。",
-    "rhythm_year_partial_coverage_note": "部分更早明细已被归档清理，年度小时汇总自 {{time}} 起完整覆盖。",
     "rhythm_sessions_loading": "正在统计活跃会话数…",
     "rhythm_sessions_truncated_note": "活跃会话数仅覆盖明细保留期（自 {{time}} 起）内的记录。",
     "rhythm_sessions_unattributed_note": "有 {{count}} 条请求缺少会话标识，未计入活跃会话数。",

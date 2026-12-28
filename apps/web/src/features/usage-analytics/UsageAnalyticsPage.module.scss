@@ -80,6 +80,7 @@
   max-width: 100%;
 }
 
+
 .refreshControls {
   display: flex;
   align-items: center;
@@ -4454,38 +4455,63 @@
   gap: 14px;
 }
 
-.rhythmMetricBar {
-  display: flex;
-  flex-wrap: wrap;
+.rhythmHeaderLeft {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px 8px;
-  padding: 7px 10px;
-  border-radius: var(--app-radius-sm);
-  background: var(--surface-subtle);
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
 }
 
 .rhythmMetricPrimaryGroup {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rhythmHeatmapFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 2px;
+}
+
+.rhythmScaleSelectWrap {
+  flex: 0 0 auto;
+  min-width: 120px;
+}
+
+.rhythmScaleSelectTrigger {
+  height: var(--control-height-xs);
+  min-height: var(--control-height-xs);
+  font-size: 12px;
+  padding: 0 10px;
+}
+
+.rhythmStateLegend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-left: auto;
 }
 
 .rhythmMoreMetricWrap {
   position: relative;
-  display: inline-flex;
-  flex-shrink: 0;
 }
 
 .rhythmMoreMetricTrigger {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  height: var(--control-height-xs);
   padding: 0 10px;
   border: 1px solid var(--border-secondary);
-  border-radius: var(--app-radius-sm);
+  border-radius: var(--app-radius-md);
   background: var(--bg-primary);
   color: var(--text-secondary);
   font-size: 12px;
@@ -4513,7 +4539,7 @@
 .rhythmMoreMetricMenu {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  right: 0;
   z-index: 30;
   display: flex;
   flex-direction: column;
@@ -4976,6 +5002,14 @@
       color: var(--text-primary);
       transform: translateX(2px);
     }
+  }
+}
+
+.rhythmFocusSkeletonRow {
+  cursor: default;
+
+  &:hover {
+    background: transparent;
   }
 }
 

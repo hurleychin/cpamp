@@ -6,7 +6,6 @@ import { IconInfo, IconShield, IconTriangleAlert } from '@/components/ui/icons';
 import { UsageCoverageWarning } from '@/components/usage/UsageCoverageWarning';
 import { useHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { useRequestMonitoringAvailability } from '@/hooks/useRequestMonitoringAvailability';
-import { useAuthStore } from '@/stores';
 import { downloadBlob } from '@/utils/download';
 import { AnalyticsFilterToolbar } from './components/AnalyticsFilterToolbar';
 import { EfficiencyTab, type EfficiencyDimension } from './components/EfficiencyTab';
@@ -24,15 +23,9 @@ import {
 } from '@/features/quota-history';
 import { useUsageAnalytics } from './hooks/useUsageAnalytics';
 import { useSessions } from './hooks/useSessions';
-import { createRhythmEnhancementsCache } from './hooks/useRhythmEnhancements';
 import { buildSessionsCsvExport, buildUsageAnalyticsCsvExport } from './model/csvExport';
 import type { CubeEntityRow } from './model/cubePivot';
 import { PricingUnavailableContext } from './model/displayHelpers';
-import type {
-  RhythmExtendedMetricKey,
-  RhythmViewMode,
-  RhythmYearSelection,
-} from './model/rhythmModel';
 import styles from './UsageAnalyticsPage.module.scss';
 function UsageAnalyticsPageInner() {
   const { t, i18n } = useTranslation();
@@ -50,8 +43,6 @@ function UsageAnalyticsPageInner() {
   const isCurrentLayer = pageTransitionLayer
     ? (pageTransitionLayer.isCurrentLayer ?? pageTransitionLayer.status === 'current')
     : true;
-  useHeaderRefresh(usage.refresh, isCurrentLayer);
-
   const isCubeBackedTab = usage.activeTab === 'insights' || usage.activeTab === 'efficiency';
   const drawerScopeKey = `${usage.analyticsSecurityScopeKey ?? ''}|${usage.activeTab}|${
     isCubeBackedTab
@@ -155,48 +146,7 @@ function UsageAnalyticsPageInner() {
   );
   const [efficiencyDimension, setEfficiencyDimension] = useState<EfficiencyDimension>('models');
   const [efficiencyIncludePartial, setEfficiencyIncludePartial] = useState(false);
-  const rhythmRangeKey = `${usage.filters.timeRange}:${JSON.stringify(usage.filters.customRange ?? null)}`;
-  const [rhythmManualViewState, setRhythmManualViewState] = useState<{
-    rangeKey: string;
-    mode: RhythmViewMode;
-  } | null>(null);
-  const rhythmManualViewMode: RhythmViewMode | null =
-    rhythmManualViewState?.rangeKey === rhythmRangeKey ? rhythmManualViewState.mode : null;
-  const handleRhythmManualViewModeChange = useCallback(
-    (mode: RhythmViewMode | null) => {
-      setRhythmManualViewState(mode === null ? null : { rangeKey: rhythmRangeKey, mode });
-    },
-    [rhythmRangeKey]
-  );
-  const [rhythmYearSelection, setRhythmYearSelection] =
-    useState<RhythmYearSelection>('rolling365');
-  const [rhythmExtendedMetric, setRhythmExtendedMetric] =
-    useState<RhythmExtendedMetricKey | null>(null);
-  const authApiBase = useAuthStore((state) => state.apiBase);
-  const authManagementKey = useAuthStore((state) => state.managementKey) || '';
-  const rhythmAuthReadable =
-    monitoringAvailability.available ||
-    (monitoringAvailability.managerServiceAvailable &&
-      monitoringAvailability.reason === 'monitoring_disabled');
-  const rhythmAuthGuardKey = JSON.stringify([
-    usage.sessionsCanFetch !== false,
-    rhythmAuthReadable,
-    monitoringAvailability.serviceBase || '',
-    authApiBase,
-    authManagementKey,
-    usage.analyticsSecurityScopeKey ?? '',
-  ]);
-  const [rhythmCacheState, setRhythmCacheState] = useState(() => ({
-    guardKey: rhythmAuthGuardKey,
-    cache: createRhythmEnhancementsCache(),
-  }));
-  if (rhythmCacheState.guardKey !== rhythmAuthGuardKey) {
-    setRhythmCacheState({
-      guardKey: rhythmAuthGuardKey,
-      cache: createRhythmEnhancementsCache(),
-    });
-  }
-  const rhythmCache = rhythmCacheState.cache;
+  useHeaderRefresh(usage.refresh, isCurrentLayer);
   const existingCsvExport = useMemo(
     () =>
       buildUsageAnalyticsCsvExport({
@@ -247,9 +197,11 @@ function UsageAnalyticsPageInner() {
     : existingCsvExport;
 
   const canExportCsv = Boolean(
-    csvExport && (usage.activeTab === 'sessions' ? !sessions.loading : !usage.activeDataStale && !usage.isTransitioning)
+    csvExport &&
+      (usage.activeTab === 'sessions'
+        ? !sessions.loading
+        : !usage.activeDataStale && !usage.isTransitioning)
   );
-
   const handleExportCsv = useCallback(() => {
     if (!canExportCsv || !csvExport) return;
     downloadBlob({
@@ -288,7 +240,8 @@ function UsageAnalyticsPageInner() {
     Boolean(usage.telemetryError) &&
     usage.telemetryError !== errorMessage;
   const showEmptyWorkspaceBanner =
-    usage.activeTab !== 'sessions' && !usage.loading &&
+    usage.activeTab !== 'sessions' &&
+    !usage.loading &&
     !errorMessage &&
     !showTelemetryError &&
     (usage.activeTab === 'rhythm'
@@ -302,17 +255,30 @@ function UsageAnalyticsPageInner() {
           !usage.isCubeFiltered &&
           (usage.telemetryData?.summary.total_calls ?? 0) === 0
         : !usage.isCubeFiltered && usage.headlineMetrics.calls === 0);
+  const toolbarUsage =
+    usage.activeTab === 'sessions'
+      ? {
+          ...usage,
+          loading: sessions.loading,
+          activeDataStale: false,
+          isTransitioning: false,
+          lastRefreshedAt: sessionPage ? new Date(sessionPage.generated_at_ms) : null,
+        }
+      : usage;
+  const viewportTransitioning =
+    usage.activeTab !== 'sessions' &&
+    usage.activeTab !== 'rhythm' &&
+    usage.isTransitioning;
   return (
     <PricingUnavailableContext.Provider value={pricingUnavailable}>
       <div className={styles.page}>
         <AnalyticsFilterToolbar
-          usage={usage.activeTab === 'sessions' ? { ...usage, loading: sessions.loading, activeDataStale: false, isTransitioning: false, lastRefreshedAt: sessionPage ? new Date(sessionPage.generated_at_ms) : null } : usage}
+          usage={toolbarUsage}
           advancedOpen={usage.advancedOpen}
           onToggleAdvanced={() => usage.setAdvancedOpen(!usage.advancedOpen)}
           onExportCsv={handleExportCsv}
           canExportCsv={canExportCsv}
         />
-
         {usage.unavailableReason === 'monitoring_disabled' ? <MonitoringPausedNotice /> : null}
 
         {errorMessage || showTelemetryError ? (
@@ -339,11 +305,11 @@ function UsageAnalyticsPageInner() {
         ) : null}
 
         {usage.activeTab !== 'sessions' ? (
-        <UsageCoverageWarning
-          coverage={usage.coverage ?? undefined}
-          t={t}
-          storageKey="usageAnalytics.coverage_warning_dismissed"
-        />
+          <UsageCoverageWarning
+            coverage={usage.coverage ?? undefined}
+            t={t}
+            storageKey="usageAnalytics.coverage_warning_dismissed"
+          />
         ) : null}
 
         {isCubeBackedTab && usage.cubeCoarsened ? (
@@ -375,11 +341,11 @@ function UsageAnalyticsPageInner() {
         <div
           className={[
             styles.tabViewport,
-            usage.activeTab !== 'sessions' && usage.isTransitioning ? styles.tabViewportTransitioning : '',
+            viewportTransitioning ? styles.tabViewportTransitioning : '',
           ]
             .filter(Boolean)
             .join(' ')}
-          aria-busy={(usage.activeTab !== 'sessions' && usage.isTransitioning) || undefined}
+          aria-busy={viewportTransitioning || undefined}
         >
           <div className={styles.tabViewportContent}>
             {usage.activeTab === 'insights' ? (
@@ -416,17 +382,7 @@ function UsageAnalyticsPageInner() {
             {usage.activeTab === 'sessions' ? <SessionsTab state={sessions} /> : null}
 
             {usage.activeTab === 'rhythm' ? (
-              <HeatmapTab
-                usage={usage}
-                pricingUnavailable={pricingUnavailable}
-                manualViewMode={rhythmManualViewMode}
-                onManualViewModeChange={handleRhythmManualViewModeChange}
-                yearSelection={rhythmYearSelection}
-                onYearSelectionChange={setRhythmYearSelection}
-                extendedMetricOverride={rhythmExtendedMetric}
-                onExtendedMetricOverrideChange={setRhythmExtendedMetric}
-                enhancementsCache={rhythmCache}
-              />
+              <HeatmapTab usage={usage} pricingUnavailable={pricingUnavailable} />
             ) : null}
           </div>
         </div>

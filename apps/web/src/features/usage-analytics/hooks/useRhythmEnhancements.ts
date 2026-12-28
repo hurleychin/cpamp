@@ -9,38 +9,26 @@ import {
 import { trackSwrActivity } from '@/services/cache/swrCache';
 import { useAuthStore } from '@/stores';
 import { buildUsageAnalyticsTelemetryFilters } from '../model/filters';
-import {
-  resolveRhythmYearBounds,
-  type RhythmViewMode,
-  type RhythmYearSelection,
-} from '../model/rhythmModel';
+import type { RhythmViewMode } from '../model/rhythmModel';
 import type { UseUsageAnalyticsReturn } from './useUsageAnalytics';
 
 export type RhythmEnhancementFailure = 'unavailable' | 'preparing' | 'budget' | 'generic';
 
 export interface RhythmEnhancementsCache {
   generation: number;
-  year: Map<string, { requestKey: string; data: AnalyticsRhythmResponse }>;
   sessions: Map<string, { requestKey: string; data: AnalyticsRhythmResponse }>;
 }
 
 export function createRhythmEnhancementsCache(): RhythmEnhancementsCache {
-  return { generation: 0, year: new Map(), sessions: new Map() };
+  return { generation: 0, sessions: new Map() };
 }
 
 export function invalidateRhythmEnhancementsCache(cache: RhythmEnhancementsCache): void {
   cache.generation += 1;
-  cache.year.clear();
   cache.sessions.clear();
 }
+
 export interface RhythmEnhancementsState {
-  yearSelection: RhythmYearSelection;
-  setYearSelection: (value: RhythmYearSelection) => void;
-  yearBounds: { fromMs: number; toMs: number };
-  yearResponse: AnalyticsRhythmResponse | null;
-  yearLoading: boolean;
-  yearFailure: RhythmEnhancementFailure | null;
-  retryYear: () => void;
   sessionCounts: ReadonlyMap<number, number> | null;
   sessionResponse: AnalyticsRhythmResponse | null;
   sessionsLoading: boolean;
@@ -60,15 +48,61 @@ const classifyRhythmFailure = (error: unknown): RhythmEnhancementFailure => {
 
 export const MAX_RHYTHM_ACTIVE_SESSIONS_SPAN_MS = 32 * 24 * 60 * 60 * 1000;
 
+export function resolveRhythmWindowContext(
+  usage: UseUsageAnalyticsReturn,
+  windowViewMode: RhythmViewMode | null
+) {
+  const rangeKey = `${usage.filters.timeRange}:${JSON.stringify(usage.filters.customRange ?? null)}`;
+  const sparseSpanMs = usage.bounds ? usage.bounds.toMs - usage.bounds.fromMs : null;
+  const rhythmCubeLoaded =
+    usage.rhythmCubeLoaded ?? (usage.rhythmCoaxialBuckets?.length ?? 0) > 0;
+  const smartDefaultViewMode: RhythmViewMode =
+    usage.rhythmDateGrid &&
+    rhythmCubeLoaded &&
+    sparseSpanMs !== null &&
+    sparseSpanMs < 3 * 24 * 60 * 60 * 1000
+      ? 'dateHour'
+      : 'weekdayHour';
+  const viewMode: RhythmViewMode = windowViewMode ?? smartDefaultViewMode;
+  const cubeWindow = rhythmCubeLoaded ? usage.cube?.window : undefined;
+  const activeGranularity = cubeWindow?.granularity ?? usage.resolvedGranularity;
+  const rhythmWindowBounds =
+    cubeWindow &&
+    Number.isFinite(cubeWindow.from_ms) &&
+    Number.isFinite(cubeWindow.to_ms) &&
+    cubeWindow.from_ms < cubeWindow.to_ms
+      ? { fromMs: cubeWindow.from_ms, toMs: cubeWindow.to_ms }
+      : usage.bounds;
+  const displayTimeZone =
+    usage.browserTimeZone ||
+    cubeWindow?.timezone ||
+    Intl.DateTimeFormat().resolvedOptions().timeZone ||
+    'UTC';
+  const activeSessionsSupported =
+    activeGranularity !== 'week' &&
+    Boolean(
+      rhythmWindowBounds &&
+        rhythmWindowBounds.toMs > rhythmWindowBounds.fromMs &&
+        rhythmWindowBounds.toMs - rhythmWindowBounds.fromMs <= MAX_RHYTHM_ACTIVE_SESSIONS_SPAN_MS
+    );
+  return {
+    rangeKey,
+    sparseSpanMs,
+    rhythmCubeLoaded,
+    viewMode,
+    activeGranularity,
+    rhythmWindowBounds,
+    displayTimeZone,
+    activeSessionsSupported,
+  };
+}
+
 export interface RhythmEnhancementsOptions {
   cache?: RhythmEnhancementsCache;
-  yearSelection?: RhythmYearSelection;
-  onYearSelectionChange?: (value: RhythmYearSelection) => void;
 }
 
 export function useRhythmEnhancements(
   usage: UseUsageAnalyticsReturn,
-  viewMode: RhythmViewMode,
   requestActiveSessions: boolean,
   displayTimeZone: string,
   windowBounds: { fromMs: number; toMs: number } | null,
@@ -86,19 +120,7 @@ export function useRhythmEnhancements(
   const managerReady = Boolean(serviceBase) && readable;
   const canFetchScoped = usage.sessionsCanFetch !== false;
   const refreshNonce = usage.sessionsRefreshNonce ?? 0;
-  const [localYearSelection, setLocalYearSelection] = useState<RhythmYearSelection>('rolling365');
-  const yearSelection = options?.yearSelection ?? localYearSelection;
-  const setYearSelection = options?.onYearSelectionChange ?? setLocalYearSelection;
-  const [yearRevision, setYearRevision] = useState(0);
   const [sessionRevision, setSessionRevision] = useState(0);
-
-  const [yearState, setYearState] = useState<{
-    identity: string;
-    successKey: string;
-    attemptKey: string;
-    data: AnalyticsRhythmResponse | null;
-    failure: RhythmEnhancementFailure | null;
-  }>({ identity: '', successKey: '', attemptKey: '', data: null, failure: null });
 
   const [sessionState, setSessionState] = useState<{
     identity: string;
@@ -112,15 +134,10 @@ export function useRhythmEnhancements(
     [usage.filters, usage.credentialDisplayContext]
   );
   const filtersJson = useMemo(() => JSON.stringify(filters ?? {}), [filters]);
-  const searchQuery =
-    (usage.debouncedSearchQuery ?? usage.filters.searchQuery ?? '').trim() || undefined;
-
-  const yearBounds = useMemo(() => {
-    // Re-evaluate on refresh so a Rolling 365 tab kept open past local midnight advances cleanly
-    // while keeping identical fromMs/toMs (and thus yearDataIdentity) within the same civil day.
-    void refreshNonce;
-    return resolveRhythmYearBounds(yearSelection, displayTimeZone);
-  }, [yearSelection, displayTimeZone, refreshNonce]);
+  const rawSearchQuery = (usage.filters.searchQuery ?? '').trim();
+  const searchQuery = rawSearchQuery
+    ? ((usage.debouncedSearchQuery ?? rawSearchQuery).trim() || undefined)
+    : undefined;
 
   const logicalKeyScope =
     usage.analyticsSecurityScopeKey ??
@@ -147,156 +164,14 @@ export function useRhythmEnhancements(
     prevAuthGuard.cache !== cache
   ) {
     setPrevAuthGuard({ fetchEligible, securityScope, cache });
-    setYearState({ identity: '', successKey: '', attemptKey: '', data: null, failure: null });
     setSessionState({ identity: '', successKey: '', attemptKey: '', data: null, failure: null });
   }
 
-  const needYearGrid =
-    routeActive && fetchEligible && usage.activeTab === 'rhythm' && viewMode === 'year';
-  const [wasNeedYear, setWasNeedYear] = useState(needYearGrid);
-  if (wasNeedYear !== needYearGrid) {
-    setWasNeedYear(needYearGrid);
-    if (!needYearGrid && yearState.failure !== null) {
-      setYearState((prev) => ({ ...prev, attemptKey: '', failure: null }));
-    }
-  }
-
-  const yearDataIdentity = useMemo(
-    () =>
-      [
-        securityScope,
-        'year',
-        yearBounds.fromMs,
-        yearBounds.toMs,
-        displayTimeZone,
-        filtersJson,
-        searchQuery ?? '',
-      ].join('|'),
-    [
-      securityScope,
-      yearBounds.fromMs,
-      yearBounds.toMs,
-      displayTimeZone,
-      filtersJson,
-      searchQuery,
-    ]
-  );
-  const yearKey = `${yearDataIdentity}|${refreshNonce}|${yearRevision}`;
-
-  const currentYearKeyRef = useRef(yearKey);
-  useLayoutEffect(() => {
-    currentYearKeyRef.current = yearKey;
-  }, [yearKey]);
-  const cachedYearEntry = fetchEligible ? (cache.year.get(yearDataIdentity) ?? null) : null;
-  const yearHitCurrentRequest = Boolean(
-    fetchEligible &&
-      ((yearState.identity === yearDataIdentity &&
-        yearState.successKey === yearKey &&
-        yearState.data) ||
-        (cachedYearEntry && cachedYearEntry.requestKey === yearKey))
-  );
-  const yearAttemptedCurrent = yearState.attemptKey === yearKey;
-  useEffect(() => {
-    if (!needYearGrid) return;
-    if (yearHitCurrentRequest || yearAttemptedCurrent) return;
-    const controller = new AbortController();
-    let live = true;
-    const activeKey = yearKey;
-    const activeIdentity = yearDataIdentity;
-    const startGeneration = cache.generation;
-    void trackSwrActivity(
-      monitoringAnalyticsApi.getAnalyticsRhythm(
-        serviceBase,
-        managementKey,
-        {
-          mode: 'year_grid',
-          from_ms: yearBounds.fromMs,
-          to_ms: yearBounds.toMs,
-          timezone: displayTimeZone,
-          filters,
-          search_query: searchQuery,
-        },
-        controller.signal
-      )
-    )
-      .then((response) => {
-        if (
-          !live ||
-          controller.signal.aborted ||
-          currentYearKeyRef.current !== activeKey ||
-          cache.generation !== startGeneration
-        ) {
-          return;
-        }
-        cache.year.set(activeIdentity, { requestKey: activeKey, data: response });
-        if (cache.year.size > 16) {
-          const oldest = cache.year.keys().next().value;
-          if (oldest) cache.year.delete(oldest);
-        }
-        setYearState({
-          identity: activeIdentity,
-          successKey: activeKey,
-          attemptKey: activeKey,
-          data: response,
-          failure: null,
-        });
-      })
-      .catch((error: unknown) => {
-        if (
-          !live ||
-          controller.signal.aborted ||
-          currentYearKeyRef.current !== activeKey ||
-          cache.generation !== startGeneration
-        ) {
-          return;
-        }
-        const status = (error as UsageServiceApiError | undefined)?.status;
-        const isAuthError = status === 401 || status === 403;
-        if (isAuthError) {
-          invalidateRhythmEnhancementsCache(cache);
-          setSessionState({ identity: '', successKey: '', attemptKey: '', data: null, failure: null });
-        }
-        const cachedFallback = !isAuthError ? (cache.year.get(activeIdentity) ?? null) : null;
-        setYearState((prev) => ({
-          identity: activeIdentity,
-          successKey: !isAuthError
-            ? prev.identity === activeIdentity && prev.data
-              ? prev.successKey
-              : (cachedFallback?.requestKey ?? '')
-            : '',
-          attemptKey: activeKey,
-          data: !isAuthError
-            ? prev.identity === activeIdentity && prev.data
-              ? prev.data
-              : (cachedFallback?.data ?? null)
-            : null,
-          failure: classifyRhythmFailure(error),
-        }));
-      });
-    return () => {
-      live = false;
-      controller.abort();
-    };
-  }, [
-    cache,
-    needYearGrid,
-    yearHitCurrentRequest,
-    yearAttemptedCurrent,
-    yearDataIdentity,
-    yearKey,
-    serviceBase,
-    managementKey,
-    yearBounds.fromMs,
-    yearBounds.toMs,
-    displayTimeZone,
-    filters,
-    searchQuery,
-  ]);
-
-  const sessionBounds = viewMode === 'year' ? null : windowBounds;
+  const sessionFromMs = windowBounds?.fromMs;
+  const sessionToMs = windowBounds?.toMs;
   const sessionSpanMs =
-    sessionBounds && sessionBounds.toMs > sessionBounds.fromMs
-      ? sessionBounds.toMs - sessionBounds.fromMs
+    sessionFromMs !== undefined && sessionToMs !== undefined && sessionToMs > sessionFromMs
+      ? sessionToMs - sessionFromMs
       : null;
   const sessionGranularity: 'hour' | 'day' = activeGranularity === 'hour' ? 'hour' : 'day';
   const needActiveSessions =
@@ -305,18 +180,16 @@ export function useRhythmEnhancements(
     canFetchScoped &&
     usage.activeTab === 'rhythm' &&
     requestActiveSessions &&
-    viewMode !== 'year' &&
     activeGranularity !== 'week' &&
     sessionSpanMs !== null &&
     sessionSpanMs <= MAX_RHYTHM_ACTIVE_SESSIONS_SPAN_MS;
-
   const sessionDataIdentity = useMemo(
     () =>
       [
         securityScope,
         'sessions',
-        sessionBounds?.fromMs ?? 0,
-        sessionBounds?.toMs ?? 0,
+        sessionFromMs ?? 0,
+        sessionToMs ?? 0,
         sessionGranularity,
         displayTimeZone,
         filtersJson,
@@ -324,8 +197,8 @@ export function useRhythmEnhancements(
       ].join('|'),
     [
       securityScope,
-      sessionBounds?.fromMs,
-      sessionBounds?.toMs,
+      sessionFromMs,
+      sessionToMs,
       sessionGranularity,
       displayTimeZone,
       filtersJson,
@@ -358,7 +231,7 @@ export function useRhythmEnhancements(
   );
   const sessionAttemptedCurrent = sessionState.attemptKey === sessionKey;
   useEffect(() => {
-    if (!needActiveSessions || !sessionBounds) return;
+    if (!needActiveSessions || sessionFromMs === undefined || sessionToMs === undefined) return;
     if (sessionHitCurrentRequest || sessionAttemptedCurrent) return;
     const controller = new AbortController();
     let live = true;
@@ -371,8 +244,8 @@ export function useRhythmEnhancements(
         managementKey,
         {
           mode: 'active_sessions',
-          from_ms: sessionBounds.fromMs,
-          to_ms: sessionBounds.toMs,
+          from_ms: sessionFromMs,
+          to_ms: sessionToMs,
           granularity: sessionGranularity,
           timezone: displayTimeZone,
           filters,
@@ -416,7 +289,6 @@ export function useRhythmEnhancements(
         const isAuthError = status === 401 || status === 403;
         if (isAuthError) {
           invalidateRhythmEnhancementsCache(cache);
-          setYearState({ identity: '', successKey: '', attemptKey: '', data: null, failure: null });
         }
         const cachedFallback = !isAuthError ? (cache.sessions.get(activeIdentity) ?? null) : null;
         setSessionState((prev) => ({
@@ -448,18 +320,14 @@ export function useRhythmEnhancements(
     sessionKey,
     serviceBase,
     managementKey,
-    sessionBounds,
+    sessionFromMs,
+    sessionToMs,
     sessionGranularity,
     displayTimeZone,
     filters,
     searchQuery,
   ]);
 
-  const activeYearData = fetchEligible
-    ? yearState.identity === yearDataIdentity && yearState.data
-      ? yearState.data
-      : (cachedYearEntry?.data ?? null)
-    : null;
   const activeSessionData =
     fetchEligible && needActiveSessions
       ? sessionState.identity === sessionDataIdentity && sessionState.data
@@ -475,17 +343,9 @@ export function useRhythmEnhancements(
     return map;
   }, [activeSessionData]);
 
-  const retryYear = useCallback(() => setYearRevision((n) => n + 1), []);
   const retrySessions = useCallback(() => setSessionRevision((n) => n + 1), []);
 
   return {
-    yearSelection,
-    setYearSelection,
-    yearBounds,
-    yearResponse: activeYearData,
-    yearLoading: needYearGrid && !yearHitCurrentRequest && !yearAttemptedCurrent,
-    yearFailure: needYearGrid && yearAttemptedCurrent ? yearState.failure : null,
-    retryYear,
     sessionCounts,
     sessionResponse: activeSessionData,
     sessionsLoading: needActiveSessions && !sessionHitCurrentRequest && !sessionAttemptedCurrent,

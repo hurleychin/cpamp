@@ -5474,7 +5474,7 @@
     "operation_mismatch": "目前工作已變更，已為您重新整理最新狀態。"
   },
   "usage_analytics": {
-    "tab_sessions": "工作階段分析",
+    "tab_sessions": "工作階段",
     "sessions_coverage": "已歸屬 / 保留請求",
     "sessions_active_roots": "活躍主工作階段",
     "sessions_root_cost": "主工作階段費用",
@@ -6099,14 +6099,6 @@
     "rhythm_view_weekdayHour": "星期 × 小時",
     "rhythm_view_dateHour": "日期 × 小時",
     "rhythm_view_dailyCalendar": "按日貢獻",
-    "rhythm_view_year": "年度貢獻",
-    "rhythm_year_rolling_365": "近 365 天",
-    "rhythm_year_selector_aria": "年度貢獻範圍",
-    "rhythm_year_unsupported_filters": "年度貢獻基於小時彙總立方體，不支援搜尋、用戶端、延遲、快取或憑證細粒度篩選。",
-    "rhythm_year_clear_filters": "清除進階篩選",
-    "rhythm_year_cube_not_ready": "小時彙總資料正在準備中，請稍後重試。",
-    "rhythm_year_unsupported_timezone": "目前時區存在非整點偏移，年度貢獻暫無法按小時立方體精確切分自然日。",
-    "rhythm_year_partial_coverage_note": "部分更早明細已被歸檔清理，年度小時彙總自 {{time}} 起完整覆蓋。",
     "rhythm_sessions_loading": "正在統計活躍會話數…",
     "rhythm_sessions_truncated_note": "活躍會話數僅覆蓋明細保留期（自 {{time}} 起）內的記錄。",
     "rhythm_sessions_unattributed_note": "有 {{count}} 筆請求缺少會話識別，未計入活躍會話數。",

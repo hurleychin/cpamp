@@ -3,17 +3,16 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/Button';
 import { IconCheck, IconChevronDown, IconInfo, IconX } from '@/components/ui/icons';
 import { SegmentedTabs, type SegmentedTabItem } from '@/components/ui/SegmentedTabs';
-import { ChartCardSkeleton, MetricSummaryGridSkeleton } from '@/components/ui/Skeleton';
+import { Select, type SelectOption } from '@/components/ui/Select';
+import { ChartCardSkeleton, MetricSummaryGridSkeleton, Skeleton } from '@/components/ui/Skeleton';
 import { RhythmCoaxialChart } from '../charts/RhythmCoaxialChart';
 import {
   RhythmDateGridChart,
   RhythmWeekdayExtendedChart,
 } from '../charts/RhythmDateGridChart';
-import { RhythmYearGridChart } from '../charts/RhythmYearGridChart';
 import { heatmapScaleOptions } from '../model/displayHelpers';
 import {
   adaptLegacyHeatmapToWeekdayCells,
-  buildRhythmYearGrid,
   computeRhythmHighlightsForMetric,
   isLegacyHeatmapMetric,
   mergeRhythmActiveSessionsIntoBuckets,
@@ -21,13 +20,11 @@ import {
   mergeRhythmActiveSessionsIntoWeekdayGrid,
   type RhythmExtendedMetricKey,
   type RhythmViewMode,
-  type RhythmYearSelection,
 } from '../model/rhythmModel';
 import type { UsageHeatmapCellSelection, UsageHeatmapScaleMode } from '../model/types';
 import {
-  MAX_RHYTHM_ACTIVE_SESSIONS_SPAN_MS,
+  resolveRhythmWindowContext,
   useRhythmEnhancements,
-  type RhythmEnhancementsCache,
 } from '../hooks/useRhythmEnhancements';
 import type { UseUsageAnalyticsReturn } from '../hooks/useUsageAnalytics';
 import { HeatmapDetailPanel } from './HeatmapDetailPanel';
@@ -54,25 +51,15 @@ const SECONDARY_RHYTHM_METRICS: ReadonlyArray<RhythmExtendedMetricKey> = [
 export interface HeatmapTabProps {
   usage: UseUsageAnalyticsReturn;
   pricingUnavailable: boolean;
-  manualViewMode?: RhythmViewMode | null;
-  onManualViewModeChange?: (mode: RhythmViewMode | null) => void;
-  yearSelection?: RhythmYearSelection;
-  onYearSelectionChange?: (value: RhythmYearSelection) => void;
-  extendedMetricOverride?: RhythmExtendedMetricKey | null;
-  onExtendedMetricOverrideChange?: (metric: RhythmExtendedMetricKey | null) => void;
-  enhancementsCache?: RhythmEnhancementsCache;
+  windowViewMode?: RhythmViewMode | null;
+  onWindowViewModeChange?: (mode: RhythmViewMode | null) => void;
 }
 
 export function HeatmapTab({
   usage,
   pricingUnavailable,
-  manualViewMode: controlledManualViewMode,
-  onManualViewModeChange,
-  yearSelection: controlledYearSelection,
-  onYearSelectionChange,
-  extendedMetricOverride: controlledExtendedMetricOverride,
-  onExtendedMetricOverrideChange,
-  enhancementsCache,
+  windowViewMode: controlledWindowViewMode,
+  onWindowViewModeChange,
 }: HeatmapTabProps) {
   const { t, i18n } = useTranslation();
   const [dismissedSparseKey, setDismissedSparseKey] = useState<string | null>(null);
@@ -81,18 +68,12 @@ export function HeatmapTab({
   const moreMetricMenuRef = useRef<HTMLDivElement | null>(null);
   const moreMetricTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [moreMetricOpen, setMoreMetricOpen] = useState(false);
-  const [localManualViewMode, setLocalManualViewMode] = useState<RhythmViewMode | null>(null);
-  const [localExtendedMetricOverride, setLocalExtendedMetricOverride] =
+  const [localWindowViewMode, setLocalWindowViewMode] = useState<RhythmViewMode | null>(null);
+  const [extendedMetricOverride, setExtendedMetricOverride] =
     useState<RhythmExtendedMetricKey | null>(null);
-  const manualViewMode =
-    controlledManualViewMode !== undefined ? controlledManualViewMode : localManualViewMode;
-  const setManualViewMode = onManualViewModeChange ?? setLocalManualViewMode;
-  const extendedMetricOverride =
-    controlledExtendedMetricOverride !== undefined
-      ? controlledExtendedMetricOverride
-      : localExtendedMetricOverride;
-  const setExtendedMetricOverride =
-    onExtendedMetricOverrideChange ?? setLocalExtendedMetricOverride;
+  const windowViewMode =
+    controlledWindowViewMode !== undefined ? controlledWindowViewMode : localWindowViewMode;
+  const setWindowViewMode = onWindowViewModeChange ?? setLocalWindowViewMode;
   const [selectedBucketMs, setSelectedBucketMs] = useState<number | null>(null);
   useEffect(() => {
     if (!moreMetricOpen || typeof document === 'undefined') return;
@@ -115,32 +96,27 @@ export function HeatmapTab({
     };
   }, [moreMetricOpen]);
 
-  const rangeKey = `${usage.filters.timeRange}:${JSON.stringify(usage.filters.customRange ?? null)}`;
+  const {
+    rangeKey,
+    sparseSpanMs,
+    rhythmCubeLoaded,
+    viewMode,
+    activeGranularity,
+    rhythmWindowBounds,
+    displayTimeZone,
+    activeSessionsSupported,
+  } = resolveRhythmWindowContext(usage, windowViewMode);
   const [prevRangeKey, setPrevRangeKey] = useState(rangeKey);
   if (prevRangeKey !== rangeKey) {
     setPrevRangeKey(rangeKey);
-    if (controlledManualViewMode === undefined && localManualViewMode !== null) {
-      setLocalManualViewMode(null);
+    if (controlledWindowViewMode === undefined && localWindowViewMode !== null) {
+      setLocalWindowViewMode(null);
     }
   }
 
-  const sparseSpanMs = usage.bounds ? usage.bounds.toMs - usage.bounds.fromMs : null;
   const sparseNoticeKey = usage.bounds ? rangeKey : null;
-
-  const rhythmCubeLoaded =
-    usage.rhythmCubeLoaded ?? (usage.rhythmCoaxialBuckets?.length ?? 0) > 0;
   const rhythmCubeLoading = Boolean(usage.rhythmCubeLoading);
   const rhythmCubeError = usage.rhythmCubeError ?? '';
-
-  const smartDefaultViewMode: RhythmViewMode =
-    usage.rhythmDateGrid &&
-    rhythmCubeLoaded &&
-    sparseSpanMs !== null &&
-    sparseSpanMs < 3 * 24 * 60 * 60 * 1000
-      ? 'dateHour'
-      : 'weekdayHour';
-
-  const viewMode: RhythmViewMode = manualViewMode ?? smartDefaultViewMode;
 
   const showSparseRangeHint =
     viewMode === 'weekdayHour' &&
@@ -150,58 +126,7 @@ export function HeatmapTab({
 
   const isCostMetric = (m: RhythmExtendedMetricKey) =>
     m === 'estimatedCost' || m === 'costPerCall';
-
-  const activeGranularity = (usage.cube?.window.granularity ?? usage.resolvedGranularity) as
-    | 'hour'
-    | 'day'
-    | 'week';
-
-  const rhythmWindowBounds = useMemo(() => {
-    if (
-      usage.cube?.window &&
-      Number.isFinite(usage.cube.window.from_ms) &&
-      Number.isFinite(usage.cube.window.to_ms) &&
-      usage.cube.window.from_ms < usage.cube.window.to_ms
-    ) {
-      return { fromMs: usage.cube.window.from_ms, toMs: usage.cube.window.to_ms };
-    }
-    return usage.bounds;
-  }, [usage.bounds, usage.cube?.window]);
-
-  const displayTimeZone =
-    usage.cube?.window.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-
-  const activeSessionsSupported =
-    viewMode !== 'year' &&
-    activeGranularity !== 'week' &&
-    Boolean(
-      rhythmWindowBounds &&
-        rhythmWindowBounds.toMs > rhythmWindowBounds.fromMs &&
-        rhythmWindowBounds.toMs - rhythmWindowBounds.fromMs <= MAX_RHYTHM_ACTIVE_SESSIONS_SPAN_MS
-    );
-
-  const requestedActiveSessions =
-    activeSessionsSupported && (extendedMetricOverride ?? usage.heatmapMetric) === 'activeSessions';
-
-  const enhancements = useRhythmEnhancements(
-    usage,
-    viewMode,
-    requestedActiveSessions,
-    displayTimeZone,
-    rhythmWindowBounds,
-    activeGranularity,
-    {
-      cache: enhancementsCache,
-      yearSelection: controlledYearSelection,
-      onYearSelectionChange,
-    }
-  );
-  const yearPricingUnavailable = Boolean(
-    enhancements.yearResponse?.pricing?.pricing_unavailable
-  );
-  const effectivePricingUnavailable =
-    viewMode === 'year' ? yearPricingUnavailable : pricingUnavailable;
-
+  const effectivePricingUnavailable = pricingUnavailable;
   const effectiveMetric: RhythmExtendedMetricKey = useMemo(() => {
     const raw = extendedMetricOverride ?? usage.heatmapMetric;
     if (effectivePricingUnavailable && isCostMetric(raw)) {
@@ -226,21 +151,21 @@ export function HeatmapTab({
     usage.heatmapMetric,
     viewMode,
   ]);
+  const requestedActiveSessions = activeSessionsSupported && effectiveMetric === 'activeSessions';
+  const enhancements = useRhythmEnhancements(
+    usage,
+    requestedActiveSessions,
+    displayTimeZone,
+    rhythmWindowBounds,
+    activeGranularity
+  );
 
   const selectionResetKey = [
     viewMode,
-    ...(viewMode === 'year'
-      ? [
-          String(enhancements.yearSelection),
-          enhancements.yearBounds.fromMs,
-          enhancements.yearBounds.toMs,
-        ]
-      : [
-          usage.filters.granularity,
-          usage.filters.timeRange,
-          usage.bounds?.fromMs ?? 0,
-          usage.bounds?.toMs ?? 0,
-        ]),
+    usage.filters.granularity,
+    usage.filters.timeRange,
+    usage.bounds?.fromMs ?? 0,
+    usage.bounds?.toMs ?? 0,
     usage.filters.model,
     usage.filters.provider,
     usage.filters.apiKeyHash,
@@ -333,7 +258,7 @@ export function HeatmapTab({
     [restoreInspectorTriggerFocus, selectedBucketMs, usage]
   );
 
-  const viewModeItems = useMemo<ReadonlyArray<SegmentedTabItem<RhythmViewMode>>>(
+  const windowViewModeItems = useMemo<ReadonlyArray<SegmentedTabItem<RhythmViewMode>>>(
     () => [
       {
         id: 'dateHour',
@@ -343,38 +268,9 @@ export function HeatmapTab({
             : t('usage_analytics.rhythm_view_dateHour'),
       },
       { id: 'weekdayHour', label: t('usage_analytics.rhythm_view_weekdayHour') },
-      { id: 'year', label: t('usage_analytics.rhythm_view_year') },
     ],
     [t, usage.rhythmDateGrid?.mode]
   );
-
-  const yearSelectorItems = useMemo<ReadonlyArray<SegmentedTabItem<string>>>(() => {
-    const nowYearStr = new Intl.DateTimeFormat('en-US', {
-      timeZone: displayTimeZone,
-      year: 'numeric',
-    }).format(new Date());
-    const currentYear = Number(nowYearStr) || new Date().getUTCFullYear();
-    const earliestMs =
-      enhancements.yearResponse?.first_stored_ms ?? usage.heatmapFirstStoredMs ?? null;
-    let earliestYear = currentYear;
-    if (earliestMs && Number.isFinite(earliestMs) && earliestMs > 0) {
-      const earliestYearStr = new Intl.DateTimeFormat('en-US', {
-        timeZone: displayTimeZone,
-        year: 'numeric',
-      }).format(new Date(earliestMs));
-      const parsed = Number(earliestYearStr);
-      if (Number.isFinite(parsed) && parsed <= currentYear) {
-        earliestYear = Math.max(currentYear - 4, parsed);
-      }
-    }
-    const items: SegmentedTabItem<string>[] = [
-      { id: 'rolling365', label: t('usage_analytics.rhythm_year_rolling_365') },
-    ];
-    for (let y = currentYear; y >= earliestYear; y -= 1) {
-      items.push({ id: String(y), label: String(y) });
-    }
-    return items;
-  }, [displayTimeZone, enhancements.yearResponse?.first_stored_ms, t, usage.heatmapFirstStoredMs]);
   const primaryMetricItems = useMemo<ReadonlyArray<SegmentedTabItem<RhythmExtendedMetricKey>>>(
     () =>
       PRIMARY_RHYTHM_METRICS.map((key) => ({
@@ -411,7 +307,7 @@ export function HeatmapTab({
         // When Cube granularity is daily/weekly, hourly weekday grid cannot render Cube-only metrics;
         // switch cleanly to the Daily Calendar view where daily extended metrics are exact.
         if (viewMode === 'weekdayHour' && activeGranularity !== 'hour' && usage.rhythmDateGrid) {
-          setManualViewMode('dateHour');
+          setWindowViewMode('dateHour');
         }
       }
     },
@@ -420,15 +316,15 @@ export function HeatmapTab({
       activeSessionsSupported,
       effectivePricingUnavailable,
       setExtendedMetricOverride,
-      setManualViewMode,
+      setWindowViewMode,
       usage,
       viewMode,
     ]
   );
-  const heatmapScaleItems = useMemo<ReadonlyArray<SegmentedTabItem<UsageHeatmapScaleMode>>>(
+  const heatmapScaleSelectOptions = useMemo<SelectOption[]>(
     () =>
       heatmapScaleOptions.map((option) => ({
-        id: option.value,
+        value: option.value,
         label: t(option.labelKey),
       })),
     [t]
@@ -440,18 +336,17 @@ export function HeatmapTab({
     activeGranularity === 'hour' &&
     Boolean(usage.rhythmWeekdayExtended?.some((c) => c.calls > 0));
   const legacyWeekdayCells = useMemo(() => {
-    if (!usage.heatmapLoaded || usage.error) return [];
+    if (!heatmapFresh) return [];
     return adaptLegacyHeatmapToWeekdayCells(usage.heatmap, {
       rangeContext: usage.heatmapRangeContext,
       firstStoredMs: usage.heatmapFirstStoredMs,
       pricingUnavailable,
     });
   }, [
+    heatmapFresh,
     pricingUnavailable,
-    usage.error,
     usage.heatmap,
     usage.heatmapFirstStoredMs,
-    usage.heatmapLoaded,
     usage.heatmapRangeContext,
   ]);
   const activeSessionCounts =
@@ -460,48 +355,15 @@ export function HeatmapTab({
     effectiveMetric === 'activeSessions'
       ? (enhancements.sessionResponse?.session_coverage ?? null)
       : null;
-  const effectiveYearCoverageStartMs =
-    enhancements.yearResponse?.coverage_start_ms ??
-    enhancements.yearResponse?.first_stored_ms ??
-    usage.heatmapFirstStoredMs ??
-    null;
-
-  const yearGrid = useMemo(() => {
-    if (
-      viewMode !== 'year' ||
-      !enhancements.yearResponse ||
-      enhancements.yearResponse.degraded_reason
-    ) {
-      return null;
-    }
-    return buildRhythmYearGrid(enhancements.yearResponse.days ?? [], enhancements.yearBounds, {
-      timeZone: displayTimeZone,
-      firstStoredMs: effectiveYearCoverageStartMs,
-      preCubeDeletedHistory: Boolean(enhancements.yearResponse.pre_cube_deleted_history),
-      pricingUnavailable: yearPricingUnavailable,
-      tokenScope: usage.anatomyScope,
-      sessionCounts: null,
-    });
-  }, [
-    displayTimeZone,
-    effectiveYearCoverageStartMs,
-    enhancements.yearBounds,
-    enhancements.yearResponse,
-    usage.anatomyScope,
-    viewMode,
-    yearPricingUnavailable,
-  ]);
-
-  const coaxialBuckets = useMemo(() => {
-    if (viewMode === 'year') {
-      return yearGrid?.coaxialBuckets ?? [];
-    }
-    return mergeRhythmActiveSessionsIntoBuckets(
-      usage.rhythmCoaxialBuckets ?? [],
-      activeSessionCounts,
-      activeSessionCoverage
-    );
-  }, [activeSessionCounts, activeSessionCoverage, usage.rhythmCoaxialBuckets, viewMode, yearGrid]);
+  const coaxialBuckets = useMemo(
+    () =>
+      mergeRhythmActiveSessionsIntoBuckets(
+        usage.rhythmCoaxialBuckets ?? [],
+        activeSessionCounts,
+        activeSessionCoverage
+      ),
+    [activeSessionCounts, activeSessionCoverage, usage.rhythmCoaxialBuckets]
+  );
 
   const mergedDateGrid = useMemo(
     () =>
@@ -579,6 +441,23 @@ export function HeatmapTab({
     [coaxialBuckets]
   );
 
+  // Gate each region by its own required data source: never flash stale cross-scope
+  // data, and never hold ready heatmap KPIs/matrix hostage behind a slow cube query.
+  const rhythmCubePending = Boolean(rhythmCubeLoading && !rhythmCubeLoaded && !rhythmCubeError);
+  const heatmapPending = Boolean(
+    !heatmapFresh && (usage.loading || usage.isTransitioning) && !usage.error
+  );
+  const summaryPending = Boolean(
+    !rhythmCubeLoaded && !heatmapFresh && (rhythmCubePending || heatmapPending)
+  );
+  const highlightsPending = Boolean(
+    summaryPending || (rhythmCubeLoaded && !hasCubeActivity && heatmapPending)
+  );
+  const weekdayPending = Boolean(
+    effectiveWeekdayCells.length === 0 && (rhythmCubePending || heatmapPending)
+  );
+  const anyWindowPending =
+    summaryPending || highlightsPending || weekdayPending || rhythmCubePending;
   const isInitialLoading = Boolean(
     usage.loading &&
       !usage.heatmapLoaded &&
@@ -587,7 +466,6 @@ export function HeatmapTab({
       !rhythmCubeError &&
       !usage.isTransitioning
   );
-
   const formatNoticeTime = useCallback(
     (ms: number) =>
       new Intl.DateTimeFormat(i18n.language || 'en-US', {
@@ -622,15 +500,19 @@ export function HeatmapTab({
 
   return (
     <div className={styles.tabContent}>
+      <span className={styles.srOnly} role="status">
+        {anyWindowPending ? t('common.loading') : ''}
+      </span>
       <RhythmSummaryStrip
         buckets={coaxialBuckets}
-        legacySummary={viewMode !== 'year' && heatmapFresh ? usage.summary : null}
-        legacyHeatmap={viewMode !== 'year' && heatmapFresh ? usage.heatmap : []}
-        granularity={viewMode === 'year' ? 'day' : activeGranularity}
+        legacySummary={heatmapFresh ? usage.summary : null}
+        legacyHeatmap={heatmapFresh ? usage.heatmap : []}
+        granularity={activeGranularity}
         pricingUnavailable={effectivePricingUnavailable}
         activeMetric={effectiveMetric}
         onSelectMetric={handleMetricChange}
         onSelectBucketMs={(ms) => handleSelectBucketMs(ms)}
+        loading={summaryPending}
       />
 
       <div className={styles.rhythmSplitGrid} data-testid="rhythm-split-workspace">
@@ -640,24 +522,19 @@ export function HeatmapTab({
           )}
         >
           <div className={styles.panelHeader}>
-            <div className={styles.panelTitleGroup}>
+            <div className={styles.rhythmHeaderLeft}>
               <h2 className={styles.panelTitle}>{t('usage_analytics.heatmap_title')}</h2>
-            </div>
-            <div className={styles.panelActions}>
               <SegmentedTabs<RhythmViewMode>
                 ariaLabel={t('usage_analytics.rhythm_view_aria')}
-                items={viewModeItems}
+                items={windowViewModeItems}
                 activeTab={viewMode}
-                onChange={(mode) => setManualViewMode(mode)}
+                onChange={(mode) => setWindowViewMode(mode)}
                 variant="joined"
                 roleMode="group"
                 size="sm"
                 responsiveFullWidth={false}
               />
             </div>
-          </div>
-
-          <div className={styles.rhythmMetricBar}>
             <div className={styles.rhythmMetricPrimaryGroup}>
               <SegmentedTabs<RhythmExtendedMetricKey>
                 ariaLabel={t('usage_analytics.heatmap_metric_aria')}
@@ -727,61 +604,6 @@ export function HeatmapTab({
                   </div>
                 ) : null}
               </div>
-              {viewMode === 'weekdayHour' ? (
-                <>
-                  <span className={styles.rhythmBarDivider} aria-hidden="true" />
-                  <div className={styles.rhythmYearSelector} data-testid="rhythm-scale-selector">
-                    <SegmentedTabs<UsageHeatmapScaleMode>
-                      ariaLabel={t('usage_analytics.heatmap_scale_aria')}
-                      items={heatmapScaleItems}
-                      activeTab={usage.heatmapScaleMode}
-                      onChange={(mode) => usage.setHeatmapScaleMode(mode)}
-                      variant="joined"
-                      roleMode="group"
-                      size="sm"
-                      responsiveFullWidth={false}
-                    />
-                  </div>
-                </>
-              ) : null}
-              {viewMode === 'year' ? (
-                <>
-                  <span className={styles.rhythmBarDivider} aria-hidden="true" />
-                  <div className={styles.rhythmYearSelector} data-testid="rhythm-year-selector">
-                    <SegmentedTabs<string>
-                      ariaLabel={t('usage_analytics.rhythm_year_selector_aria')}
-                      items={yearSelectorItems}
-                      activeTab={String(enhancements.yearSelection)}
-                      onChange={(next) => {
-                        const parsed: RhythmYearSelection =
-                          next === 'rolling365' ? 'rolling365' : Number(next);
-                        enhancements.setYearSelection(parsed);
-                      }}
-                      variant="joined"
-                      roleMode="group"
-                      size="sm"
-                      responsiveFullWidth={false}
-                    />
-                  </div>
-                </>
-              ) : null}
-            </div>
-            <div
-              className={styles.rhythmStateLegend}
-              aria-label={t('usage_analytics.rhythm_state_legend_aria')}
-            >
-              <span className={styles.rhythmHealthLegendItem}>
-                <i className={styles.rhythmDotFailed} aria-hidden="true" />
-                {t('usage_analytics.rhythm_state_all_failed')}
-              </span>
-              <span className={styles.rhythmHealthLegendItem}>
-                <i className={styles.rhythmDotIdle} aria-hidden="true" />
-                {t('usage_analytics.rhythm_state_idle')}
-              </span>
-              <span className={styles.rhythmHealthLegendItem}>
-                <i className={styles.rhythmDotUnknown} aria-hidden="true" />
-                {t('usage_analytics.rhythm_state_unknown_or_future')}
-              </span>
             </div>
           </div>
 
@@ -813,8 +635,7 @@ export function HeatmapTab({
             </div>
           ) : null}
 
-          {viewMode !== 'year' &&
-          usage.heatmapFirstStoredMs &&
+          {usage.heatmapFirstStoredMs &&
           usage.bounds &&
           usage.heatmapFirstStoredMs > usage.bounds.fromMs ? (
             <p className={styles.heatmapStorageNotice} data-testid="heatmap-first-stored-notice">
@@ -824,112 +645,6 @@ export function HeatmapTab({
             </p>
           ) : null}
 
-          {viewMode === 'year' &&
-          enhancements.yearResponse?.degraded_reason === 'unsupported_event_filters' ? (
-            <div
-              className={`${styles.rhythmNoticeBanner} ${styles.rhythmNoticeWarn}`}
-              data-testid="rhythm-year-unsupported-filters-notice"
-            >
-              <span className={styles.rhythmNoticeLead}>
-                <IconInfo size={14} aria-hidden="true" />
-                <span>{t('usage_analytics.rhythm_year_unsupported_filters')}</span>
-              </span>
-              <Button
-                type="button"
-                variant="secondary"
-                size="xs"
-                data-testid="rhythm-year-clear-filters-btn"
-                onClick={() => {
-                  const unsupported = new Set(
-                    enhancements.yearResponse?.unsupported_filters ?? []
-                  );
-                  const patch: Partial<typeof usage.filters> = {};
-                  if (unsupported.size === 0 || unsupported.has('search_query')) {
-                    patch.searchQuery = '';
-                  }
-                  if (unsupported.size === 0 || unsupported.has('client_categories')) {
-                    patch.clientCategory = 'all';
-                  }
-                  if (unsupported.size === 0 || unsupported.has('min_latency_ms')) {
-                    patch.minLatencyMs = 'all';
-                  }
-                  if (unsupported.size === 0 || unsupported.has('cache_status')) {
-                    patch.cacheStatus = 'all';
-                  }
-                  if (unsupported.size === 0 || unsupported.has('credential_scope')) {
-                    patch.credential = 'all';
-                  }
-                  usage.setFilters(patch);
-                }}
-              >
-                {t('usage_analytics.rhythm_year_clear_filters')}
-              </Button>
-            </div>
-          ) : null}
-
-          {viewMode === 'year' &&
-          enhancements.yearResponse?.degraded_reason === 'unsupported_timezone_offset' ? (
-            <div
-              className={`${styles.rhythmNoticeBanner} ${styles.rhythmNoticeWarn}`}
-              data-testid="rhythm-year-unsupported-timezone-notice"
-            >
-              <span className={styles.rhythmNoticeLead}>
-                <IconInfo size={14} aria-hidden="true" />
-                <span>{t('usage_analytics.rhythm_year_unsupported_timezone')}</span>
-              </span>
-            </div>
-          ) : null}
-
-          {viewMode === 'year' &&
-          enhancements.yearResponse?.degraded_reason === 'cube_not_ready' ? (
-            <div
-              className={styles.rhythmNoticeBanner}
-              data-testid="rhythm-year-cube-not-ready-notice"
-            >
-              <span className={styles.rhythmNoticeLead}>
-                <IconInfo size={14} aria-hidden="true" />
-                <span>{t('usage_analytics.rhythm_year_cube_not_ready')}</span>
-              </span>
-              <Button type="button" variant="secondary" size="xs" onClick={enhancements.retryYear}>
-                {t('common.retry')}
-              </Button>
-            </div>
-          ) : null}
-
-          {viewMode === 'year' &&
-          enhancements.yearResponse &&
-          !enhancements.yearResponse.degraded_reason &&
-          enhancements.yearResponse.pre_cube_deleted_history ? (
-            <div
-              className={styles.rhythmNoticeBanner}
-              data-testid="rhythm-year-partial-coverage-notice"
-            >
-              <span className={styles.rhythmNoticeLead}>
-                <IconInfo size={14} aria-hidden="true" />
-                <span>
-                  {t('usage_analytics.rhythm_year_partial_coverage_note', {
-                    time: effectiveYearCoverageStartMs
-                      ? formatNoticeTime(effectiveYearCoverageStartMs)
-                      : '—',
-                  })}
-                </span>
-              </span>
-            </div>
-          ) : null}
-          {viewMode === 'year' && enhancements.yearFailure && yearGrid ? (
-            <div
-              className={`${styles.rhythmNoticeBanner} ${styles.rhythmNoticeWarn}`}
-              data-testid="rhythm-year-refresh-error"
-            >
-              <span className={styles.rhythmNoticeLead}>
-                <IconInfo size={14} aria-hidden="true" />
-                <span>{t('usage_analytics.error_title')}</span>
-              </span>
-              <Button type="button" variant="secondary" size="xs" onClick={enhancements.retryYear}>
-                {t('common.retry')}
-              </Button>
-            </div>
-          ) : null}
           {effectiveMetric === 'activeSessions' && enhancements.sessionsLoading ? (
             <div className={styles.rhythmNoticeBanner} data-testid="rhythm-sessions-loading">
               <span>{t('usage_analytics.rhythm_sessions_loading')}</span>
@@ -996,31 +711,7 @@ export function HeatmapTab({
             </div>
           ) : null}
 
-          {viewMode === 'year' ? (
-            enhancements.yearLoading && !yearGrid ? (
-              <ChartCardSkeleton
-                variant="matrix"
-                height={220}
-                label={t('common.loading')}
-                testId="rhythm-year-grid-skeleton"
-              />
-            ) : enhancements.yearFailure && !yearGrid ? (
-              <div className={styles.chartEmptyInline} data-testid="rhythm-year-error">
-                <span>{t('usage_analytics.error_title')}</span>
-                <Button type="button" variant="secondary" size="xs" onClick={enhancements.retryYear}>
-                  {t('common.retry')}
-                </Button>
-              </div>
-            ) : yearGrid ? (
-              <RhythmYearGridChart
-                grid={yearGrid}
-                metric={effectiveMetric}
-                pricingUnavailable={yearPricingUnavailable}
-                selectedBucketMs={selectedBucketMs}
-                onSelectBucketMs={handleSelectBucketMs}
-              />
-            ) : null
-          ) : viewMode === 'dateHour' ? (
+          {viewMode === 'dateHour' ? (
             rhythmCubeError && !rhythmCubeLoaded ? (
               <div className={styles.chartEmptyInline} data-testid="rhythm-cube-error">
                 <span>{t('usage_analytics.error_title')}</span>
@@ -1029,8 +720,9 @@ export function HeatmapTab({
                   {t('common.retry')}
                 </Button>
               </div>
-            ) : rhythmCubeLoading && !rhythmCubeLoaded ? (
+            ) : rhythmCubePending ? (
               <ChartCardSkeleton
+                bare
                 variant="matrix"
                 height={220}
                 label={t('common.loading')}
@@ -1053,9 +745,9 @@ export function HeatmapTab({
                 {t('common.retry')}
               </Button>
             </div>
-          ) : (rhythmCubeLoading && !rhythmCubeLoaded && effectiveWeekdayCells.length === 0) ||
-            (effectiveWeekdayCells.length === 0 && usage.loading && !usage.heatmapLoaded) ? (
+          ) : weekdayPending ? (
             <ChartCardSkeleton
+              bare
               variant="matrix"
               height={344}
               label={t('common.loading')}
@@ -1082,28 +774,38 @@ export function HeatmapTab({
               }
             />
           )}
-
-          {viewMode === 'year' ? (
-            enhancements.yearLoading && !yearGrid ? (
-              <div className={styles.rhythmEmbeddedSection}>
-                <ChartCardSkeleton
-                  variant="chart"
-                  height={200}
-                  label={t('common.loading')}
-                  testId="rhythm-coaxial-skeleton"
+          <div className={styles.rhythmHeatmapFooter}>
+            {viewMode === 'weekdayHour' ? (
+              <div className={styles.rhythmScaleSelectWrap} data-testid="rhythm-scale-selector">
+                <Select
+                  value={usage.heatmapScaleMode}
+                  options={heatmapScaleSelectOptions}
+                  onChange={(mode) => usage.setHeatmapScaleMode(mode as UsageHeatmapScaleMode)}
+                  ariaLabel={t('usage_analytics.heatmap_scale_aria')}
+                  triggerClassName={styles.rhythmScaleSelectTrigger}
                 />
               </div>
-            ) : yearGrid && coaxialBuckets.length > 0 ? (
-              <RhythmCoaxialChart
-                embedded
-                buckets={coaxialBuckets}
-                tokenScope={usage.anatomyScope}
-                pricingUnavailable={effectivePricingUnavailable}
-                selectedBucketMs={selectedBucketMs}
-                onSelectBucketMs={handleSelectBucketMs}
-              />
-            ) : null
-          ) : rhythmCubeError && !rhythmCubeLoaded ? (
+            ) : null}
+            <div
+              className={styles.rhythmStateLegend}
+              aria-label={t('usage_analytics.rhythm_state_legend_aria')}
+            >
+              <span className={styles.rhythmHealthLegendItem}>
+                <i className={styles.rhythmDotFailed} aria-hidden="true" />
+                {t('usage_analytics.rhythm_state_all_failed')}
+              </span>
+              <span className={styles.rhythmHealthLegendItem}>
+                <i className={styles.rhythmDotIdle} aria-hidden="true" />
+                {t('usage_analytics.rhythm_state_idle')}
+              </span>
+              <span className={styles.rhythmHealthLegendItem}>
+                <i className={styles.rhythmDotUnknown} aria-hidden="true" />
+                {t('usage_analytics.rhythm_state_unknown_or_future')}
+              </span>
+            </div>
+          </div>
+
+          {rhythmCubeError && !rhythmCubeLoaded ? (
             <div className={styles.rhythmEmbeddedSection} data-testid="rhythm-coaxial-error">
               <div className={styles.chartEmptyInline}>
                 <span>{t('usage_analytics.rhythm_coaxial_title')}</span>
@@ -1113,11 +815,16 @@ export function HeatmapTab({
                 </Button>
               </div>
             </div>
-          ) : rhythmCubeLoading && !rhythmCubeLoaded ? (
+          ) : rhythmCubePending ? (
             <div className={styles.rhythmEmbeddedSection}>
+              <div className={styles.rhythmSubHeader} aria-hidden="true">
+                <Skeleton width="38%" height={16} />
+                <Skeleton width="32%" height={28} />
+              </div>
               <ChartCardSkeleton
+                bare
                 variant="chart"
-                height={200}
+                height={208}
                 label={t('common.loading')}
                 testId="rhythm-coaxial-skeleton"
               />
@@ -1142,20 +849,19 @@ export function HeatmapTab({
           {selectedBucket ? (
             <RhythmBucketDetailPanel
               bucket={selectedBucket}
-              cubeRows={viewMode === 'year' ? [] : usage.filteredCubeRows}
+              cubeRows={usage.filteredCubeRows}
               cubeDims={usage.cube?.dims}
-              windowBounds={viewMode === 'year' ? enhancements.yearBounds : rhythmWindowBounds}
+              windowBounds={rhythmWindowBounds}
               activeFilters={usage.filters}
               credentialDisplayContext={usage.credentialDisplayContext}
               pricingUnavailable={effectivePricingUnavailable}
               tokenScope={usage.anatomyScope}
               fromTimelineSlot={viewMode === 'weekdayHour'}
-              hideContributors={viewMode === 'year'}
               siblingBuckets={matchingSiblingBuckets}
               onSelectSiblingBucket={(ms) => handleSelectBucketMs(ms)}
               onClear={() => handleSelectBucketMs(null)}
             />
-          ) : viewMode !== 'year' && heatmapFresh && usage.selectedHeatmapCell ? (
+          ) : !highlightsPending && heatmapFresh && usage.selectedHeatmapCell ? (
             <HeatmapDetailPanel
               activeFilters={usage.filters}
               bounds={usage.bounds}
@@ -1180,17 +886,19 @@ export function HeatmapTab({
             <HeatmapHighlightsPanel
               compact
               activeMetric={effectiveMetric}
+              loading={highlightsPending}
+              pricingUnavailable={effectivePricingUnavailable}
               highlights={
-                viewMode !== 'year' && heatmapFresh
+                heatmapFresh
                   ? usage.heatmapHighlights
                   : { requestPeaks: [], costPeaks: [], failureRisks: [] }
               }
               cubeItems={activeFocusItems}
               hasCubeActivity={hasCubeActivity}
-              selectedCell={viewMode !== 'year' && heatmapFresh ? usage.selectedHeatmapCell : null}
+              selectedCell={heatmapFresh ? usage.selectedHeatmapCell : null}
               selectedBucketMs={selectedBucketMs}
               timeZone={displayTimeZone}
-              onSelect={viewMode !== 'year' && heatmapFresh ? handleSelectWeekdayCell : () => undefined}
+              onSelect={heatmapFresh ? handleSelectWeekdayCell : () => undefined}
               onSelectBucketMs={(ms) => handleSelectBucketMs(ms)}
             />
           )}

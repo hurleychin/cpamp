@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EChartsView } from '@/components/charts/EChartsView';
 import { Select } from '@/components/ui/Select';
 import { UsageCoverageWarning } from '@/components/usage/UsageCoverageWarning';
-import { monitoringAnalyticsApi, type AnalyticsRhythmResponse } from '@/services/api/usageService';
 import { buildSourceInfoMap } from '@/utils/sourceResolver';
 import type { UseUsageAnalyticsReturn } from './hooks/useUsageAnalytics';
 import { buildUsageAnalyticsCsvExport } from './model/csvExport';
@@ -1863,78 +1862,6 @@ describe('UsageAnalyticsPage', () => {
     expect(selectHeatmapCell).toHaveBeenCalledWith(null);
   });
 
-  it('recovers and renders Year grid data when sessionsCanFetch transitions false -> true on UsageAnalyticsPage', async () => {
-    const yearPayload: AnalyticsRhythmResponse = {
-      mode: 'year_grid',
-      generated_at_ms: Date.UTC(2026, 11, 28, 12, 0, 0),
-      window: {
-        from_ms: Date.UTC(2026, 0, 1),
-        to_ms: Date.UTC(2026, 11, 29),
-        granularity: 'day',
-        timezone: 'UTC',
-      },
-      first_stored_ms: Date.UTC(2026, 0, 1),
-      coverage_start_ms: Date.UTC(2026, 0, 1),
-      days: [
-        {
-          day_ms: Date.UTC(2026, 11, 28),
-          date_key: '2026-12-28',
-          calls: 42,
-          failed_calls: 0,
-          total_tokens: 4200,
-          input_tokens: 3000,
-          output_tokens: 1200,
-          reasoning_tokens: 0,
-          cached_tokens: 0,
-          cache_read_tokens: 0,
-          cache_creation_tokens: 0,
-          cost_usd: 1.5,
-          priced_calls: 42,
-          latency_sum_ms: 4200,
-          latency_samples: 42,
-          ttft_sum_ms: 420,
-          ttft_samples: 42,
-          stream_calls: 0,
-          stream_output_tokens: 0,
-          stream_decode_ms_sum: 0,
-        },
-      ],
-    };
-    const rhythmSpy = vi
-      .spyOn(monitoringAnalyticsApi, 'getAnalyticsRhythm')
-      .mockResolvedValue(yearPayload);
-    try {
-      mocks.usageState = createUsageState({
-        activeTab: 'rhythm',
-        sessionsCanFetch: false,
-      });
-      const renderer = renderPage();
-      const yearBtn = findHostButtonByText(renderer, 'usage_analytics.rhythm_view_year');
-      await act(async () => {
-        yearBtn.props.onClick();
-      });
-      expect(rhythmSpy).not.toHaveBeenCalled();
-
-      // Restoring sessionsCanFetch while Year is active must fetch and render Year data (not stay stuck loading).
-      mocks.usageState = createUsageState({
-        activeTab: 'rhythm',
-        sessionsCanFetch: true,
-      });
-      await act(async () => {
-        renderer.update(<UsageAnalyticsPage />);
-      });
-      expect(rhythmSpy).toHaveBeenCalledTimes(1);
-      expect(
-        renderer.root.findAllByProps({ 'data-testid': 'rhythm-year-grid-skeleton' })
-      ).toHaveLength(0);
-      expect(
-        renderer.root.findAllByProps({ 'data-testid': 'rhythm-year-grid-chart' })
-      ).toHaveLength(1);
-    } finally {
-      rhythmSpy.mockRestore();
-    }
-  });
-
   it('renders CubeTrendChart for all-zero free traffic and keeps latency null gaps disconnected', () => {
     mocks.usageState = createUsageState({
       metric: 'cost',
@@ -2225,5 +2152,28 @@ describe('UsageAnalyticsPage', () => {
       renderer.update(<UsageAnalyticsPage />);
     });
     expect(getText(renderer.root.findByProps({ 'data-testid': 'entity-detail-drawer' }))).toContain('40');
+  });
+
+  it('keeps Rhythm toolbar unified with other tabs and avoids whole-viewport dimming during transitions', () => {
+    mocks.usageState = createUsageState({
+      activeTab: 'rhythm',
+      isTransitioning: true,
+    });
+    const renderer = renderPage();
+    try {
+      expect(renderer.root.findAllByProps({ 'data-testid': 'rhythm-scope-switch' })).toHaveLength(0);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'rhythm-year-selector' })).toHaveLength(0);
+      const viewports = renderer.root.findAll(
+        (node) =>
+          node.type === 'div' &&
+          typeof node.props.className === 'string' &&
+          node.props.className.includes('tabViewport')
+      );
+      expect(viewports.some((n) => n.props['aria-busy'] === true)).toBe(false);
+    } finally {
+      act(() => {
+        renderer.unmount();
+      });
+    }
   });
 });

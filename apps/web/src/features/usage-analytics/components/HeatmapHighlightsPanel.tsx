@@ -1,9 +1,8 @@
-import { useContext } from 'react';
+import { Skeleton } from '@/components/ui/Skeleton';
 import { useTranslation } from 'react-i18next';
 import { IconChevronRight } from '@/components/ui/icons';
 import { formatUsageUsd } from '../model/cubePivot';
 import {
-  PricingUnavailableContext,
   compactNumber,
   formatHeatmapMetricDisplay,
   formatHeatmapWindowLabel,
@@ -215,6 +214,7 @@ function HeatmapHighlightGroup({
   onSelect,
   rows,
   selectedCell,
+  pricingUnavailable,
   title,
   tone,
 }: {
@@ -222,11 +222,11 @@ function HeatmapHighlightGroup({
   onSelect: (cell: UsageHeatmapCellSelection) => void;
   rows: UsageHeatmapHighlights['requestPeaks'];
   selectedCell: UsageHeatmapCellSelection | null;
+  pricingUnavailable: boolean;
   title: string;
   tone: 'request' | 'cost' | 'failure';
 }) {
   const { t } = useTranslation();
-  const pricingUnavailable = useContext(PricingUnavailableContext);
   const weekdays = weekdayLabelKeys.map((key) => t(key));
   const toneClass = {
     request: styles.heatmapHighlightCardRequest,
@@ -285,6 +285,8 @@ export function HeatmapHighlightsPanel({
   selectedCell,
   selectedBucketMs = null,
   compact = false,
+  loading = false,
+  pricingUnavailable,
 }: {
   activeMetric?: RhythmExtendedMetricKey;
   highlights: UsageHeatmapHighlights;
@@ -296,10 +298,11 @@ export function HeatmapHighlightsPanel({
   selectedBucketMs?: number | null;
   timeZone?: string;
   compact?: boolean;
+  loading?: boolean;
+  pricingUnavailable: boolean;
 }) {
   const { t } = useTranslation();
-  const pricingUnavailable = useContext(PricingUnavailableContext);
-
+  const pending = loading;
   const useCube = Boolean(
     onSelectBucketMs && (hasCubeActivity || (cubeItems && cubeItems.length > 0))
   );
@@ -312,19 +315,40 @@ export function HeatmapHighlightsPanel({
         compact ? styles.rhythmInspectorPanel : ''
       }`}
       data-testid="rhythm-highlights-panel"
+      aria-busy={pending || undefined}
     >
       <div className={styles.panelHeader}>
         <div className={styles.panelTitleGroup}>
-          <h2 className={styles.panelTitle}>{t('usage_analytics.heatmap_focus_title')}</h2>
+          <h2 className={styles.panelTitle}>
+            {t('usage_analytics.heatmap_focus_title')}
+          </h2>
         </div>
-        {useCube ? (
+        {pending || useCube ? (
           <span className={styles.rhythmFocusSortBadge} data-testid="rhythm-focus-sort-badge">
             {t('usage_analytics.rhythm_focus_sorted_by', { metric: activeMetricLabel })}
           </span>
         ) : null}
       </div>
 
-      {useCube && onSelectBucketMs ? (
+      {pending ? (
+        <div className={styles.rhythmFocusList} data-testid="rhythm-focus-loading" aria-hidden="true">
+          {Array.from({ length: 5 }, (_, row) => (
+            <div key={row} className={`${styles.rhythmFocusRow} ${styles.rhythmFocusSkeletonRow}`}>
+              <Skeleton width={16} height={12} row={row} />
+              <div className={styles.rhythmFocusMain}>
+                <div className={styles.rhythmFocusTop}>
+                  <Skeleton width="34%" height={19.5} row={row} />
+                  <Skeleton width="24%" height={19.5} row={row} />
+                </div>
+                <div className={styles.rhythmFocusTop}>
+                  <Skeleton width="42%" height={16.5} row={row} />
+                  <Skeleton width="28%" height={16.5} row={row} />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : useCube && onSelectBucketMs ? (
         <CubeFocusList
           metric={activeMetric}
           items={cubeItems ?? []}
@@ -337,7 +361,7 @@ export function HeatmapHighlightsPanel({
               : t('usage_analytics.empty_title')
           }
           calmHealthyLabel={
-            isFailureMetric ? t('usage_analytics.rhythm_highlights_all_healthy') : undefined
+            isFailureMetric && hasCubeActivity ? t('usage_analytics.rhythm_highlights_all_healthy') : undefined
           }
         />
       ) : (
@@ -348,6 +372,7 @@ export function HeatmapHighlightsPanel({
         >
           <HeatmapHighlightGroup
             title={t('usage_analytics.heatmap_peak_requests')}
+            pricingUnavailable={pricingUnavailable}
             rows={highlights.requestPeaks}
             emptyLabel={t('usage_analytics.empty_title')}
             onSelect={onSelect}
@@ -356,18 +381,16 @@ export function HeatmapHighlightsPanel({
           />
           <HeatmapHighlightGroup
             title={t('usage_analytics.heatmap_peak_cost')}
-            rows={pricingUnavailable ? [] : highlights.costPeaks}
-            emptyLabel={
-              pricingUnavailable
-                ? t('usage_analytics.pricing_unavailable_short')
-                : t('usage_analytics.empty_title')
-            }
+            rows={highlights.costPeaks}
+            pricingUnavailable={pricingUnavailable}
+            emptyLabel={t('usage_analytics.empty_title')}
             onSelect={onSelect}
             selectedCell={selectedCell}
             tone="cost"
           />
           <HeatmapHighlightGroup
             title={t('usage_analytics.heatmap_peak_failure')}
+            pricingUnavailable={pricingUnavailable}
             rows={highlights.failureRisks}
             emptyLabel={t('usage_analytics.heatmap_failure_sample_empty')}
             onSelect={onSelect}
