@@ -2,7 +2,10 @@ package usageevent
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,13 +13,15 @@ import (
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/usage"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/usageidentity"
 )
-
 const (
-	maxSessionIDBytes            = 512
-	maxSessionUserAgentChars     = 512
-	maxSessionWindowRows         = 100_000
-	maxSessionAncestorRows       = 1_000_000
-	maxSessionAncestorIdentities = maxSessionWindowRows
+	maxSessionIDBytes                = 512
+	maxSessionDisplayFieldBytes      = 192
+	maxSessionIdentityFieldBytes     = 64 * 1024
+	maxSessionOversizedIdentityBytes = 4 * 1024 * 1024
+	maxSessionUserAgentChars         = 512
+	maxSessionWindowRows             = 100_000
+	maxSessionAncestorRows           = 1_000_000
+	maxSessionAncestorIdentities     = maxSessionWindowRows
 	sessionAncestorBatchSize     = 128
 	maxUnindexedSessionRows      = 20_000
 	sessionAncestorIndex         = "idx_usage_events_session_ancestry"
@@ -53,15 +58,21 @@ type SessionEdge struct {
 }
 
 type SessionEvent struct {
-	Identity       SessionIdentity
-	TimestampMS    int64
-	AnalyticsModel string
-	RequestedModel string
-	BillingModel   string
-	Provider       string
-	Credential     string
-	ClientCategory string
-	ServiceTier    string
+	Identity             SessionIdentity
+	TimestampMS          int64
+	AnalyticsModel       string
+	RequestedModel       string
+	BillingModel         string
+	Provider             string
+	RawProvider          string
+	RawProviderOversized bool
+	Credential           string
+	AuthFile             string
+	AuthIndex            string
+	AuthLabel            string
+	Account              string
+	ClientCategory       string
+	ServiceTier          string
 	Failed         bool
 	TotalTokens    int64
 	InputTokens    int64
@@ -113,14 +124,53 @@ func StreamSessionEventsTx(ctx context.Context, tx *sql.Tx, filter AnalyticsFilt
 	}
 	analyticsModel := usageidentity.SQLRequestAnalyticsModelExpression("model", "requested_model")
 	requestedModel := usageidentity.SQLEffectiveRequestedModelExpression("model", "requested_model")
+	rawProviderExpr := "coalesce(nullif(trim(auth_provider_snapshot), ''), trim(coalesce(provider, '')), '')"
+	normProviderExpr := NormalizedEventProviderSQL("")
+	boundedProviderSQL := fmt.Sprintf(
+		"case when length(cast(%s as blob)) <= %d then %s else '' end",
+		normProviderExpr, maxSessionDisplayFieldBytes, normProviderExpr,
+	)
+	boundedRawProviderSQL := fmt.Sprintf(
+		"case when length(cast(%s as blob)) <= %d then %s else '' end",
+		rawProviderExpr, maxSessionDisplayFieldBytes, rawProviderExpr,
+	)
+	rawProviderOversizedSQL := fmt.Sprintf(
+		"length(cast(%s as blob)) > %d",
+		rawProviderExpr, maxSessionDisplayFieldBytes,
+	)
+	// Stream exact bounded identity bytes (up to maxSessionIdentityFieldBytes) for
+	// per-row SHA-256 grouping without CTE materialization or SQLite sorting; rows
+	// exceeding the field cap trigger ErrSessionScanBudget before scanning the value.
+	providerKeySQL := fmt.Sprintf(
+		"case when length(cast(%s as blob)) <= %d and length(cast(%s as blob)) <= %d then 'n:' || %s when length(cast(%s as blob)) <= %d then 'r:' || %s else '' end",
+		rawProviderExpr, maxSessionDisplayFieldBytes, normProviderExpr, maxSessionDisplayFieldBytes, normProviderExpr,
+		rawProviderExpr, maxSessionIdentityFieldBytes, rawProviderExpr,
+	)
+	authFileKeySQL := fmt.Sprintf(
+		"case when length(cast(trim(coalesce(auth_file_snapshot, '')) as blob)) <= %d then trim(coalesce(auth_file_snapshot, '')) else '' end",
+		maxSessionIdentityFieldBytes,
+	)
+	authIndexKeySQL := fmt.Sprintf(
+		"case when length(cast(trim(coalesce(auth_index, '')) as blob)) <= %d then trim(coalesce(auth_index, '')) else '' end",
+		maxSessionIdentityFieldBytes,
+	)
+	identityOverCapSQL := fmt.Sprintf(
+		"((trim(coalesce(auth_file_snapshot, '')) <> '' or trim(coalesce(auth_index, '')) <> '' or length(cast(trim(coalesce(auth_label_snapshot, '')) as blob)) between 1 and %d or length(cast(trim(coalesce(account_snapshot, '')) as blob)) between 1 and %d) and (length(cast(%s as blob)) > %d or length(cast(trim(coalesce(auth_file_snapshot, '')) as blob)) > %d or length(cast(trim(coalesce(auth_index, '')) as blob)) > %d))",
+		maxSessionDisplayFieldBytes, maxSessionDisplayFieldBytes,
+		rawProviderExpr, maxSessionIdentityFieldBytes,
+		maxSessionIdentityFieldBytes, maxSessionIdentityFieldBytes,
+	)
 	query := fmt.Sprintf(`select
 		timestamp_ms,
 		case when length(cast(api_key_hash as blob)) <= 128 then api_key_hash end,
 		case when length(cast(session_id as blob)) <= %d then session_id end,
 		%s, %s, coalesce(nullif(resolved_model, ''), %s),
-		%s,
-		case when length(cast(trim(auth_file_snapshot) as blob)) between 1 and 512 then 'file:' || trim(auth_file_snapshot)
-			when length(cast(trim(auth_index) as blob)) between 1 and 128 then 'index:' || trim(auth_index) else '' end,
+		%s, %s, %s,
+		%s, %s, %s, %s,
+		case when length(cast(trim(auth_file_snapshot) as blob)) between 1 and %d then trim(auth_file_snapshot) else '' end,
+		case when length(cast(trim(auth_index) as blob)) between 1 and 128 then trim(auth_index) else '' end,
+		case when length(cast(trim(auth_label_snapshot) as blob)) between 1 and %d then trim(auth_label_snapshot) else '' end,
+		case when length(cast(trim(account_snapshot) as blob)) between 1 and %d then trim(account_snapshot) else '' end,
 		coalesce(client_category, ''),
 		case when trim(coalesce(client_category, '')) = '' then substr(coalesce(user_agent, ''), 1, %d) else '' end,
 		coalesce(service_tier, ''), failed != 0,
@@ -131,29 +181,49 @@ func StreamSessionEventsTx(ctx context.Context, tx *sql.Tx, filter AnalyticsFilt
 		normalized_cache_read_tokens
 	from usage_events
 	%s and id <= ? order by timestamp_ms, id limit ?`,
-		maxSessionIDBytes, analyticsModel, requestedModel, analyticsModel, NormalizedEventProviderSQL(""), maxSessionUserAgentChars, where)
+		maxSessionIDBytes, analyticsModel, requestedModel, analyticsModel,
+		boundedProviderSQL, boundedRawProviderSQL, rawProviderOversizedSQL,
+		providerKeySQL, authFileKeySQL, authIndexKeySQL, identityOverCapSQL,
+		maxSessionDisplayFieldBytes, maxSessionDisplayFieldBytes, maxSessionDisplayFieldBytes,
+		maxSessionUserAgentChars, where)
 	rows, err := tx.QueryContext(ctx, query, append(args, watermark, maxSessionWindowRows+1)...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 
+	var oversizedIdentityBytes int
 	for count := 0; rows.Next(); count++ {
 		if count == maxSessionWindowRows {
 			return ErrSessionScanBudget
 		}
 		var event SessionEvent
 		var digest, sessionID sql.NullString
+		var providerKey, authFileKey, authIndexKey string
+		var identityOverCap bool
 		var rawCategory, rawUserAgent string
 		var cached, cache int64
 		var normalizedRead sql.NullInt64
 		if err := rows.Scan(&event.TimestampMS, &digest, &sessionID,
-			&event.AnalyticsModel, &event.RequestedModel, &event.BillingModel, &event.Provider,
-			&event.Credential, &rawCategory, &rawUserAgent, &event.ServiceTier, &event.Failed,
+			&event.AnalyticsModel, &event.RequestedModel, &event.BillingModel,
+			&event.Provider, &event.RawProvider, &event.RawProviderOversized,
+			&providerKey, &authFileKey, &authIndexKey, &identityOverCap,
+			&event.AuthFile, &event.AuthIndex, &event.AuthLabel, &event.Account,
+			&rawCategory, &rawUserAgent, &event.ServiceTier, &event.Failed,
 			&event.TotalTokens, &event.InputTokens, &event.OutputTokens, &event.Reasoning,
 			&cached, &cache, &event.CacheRead, &event.CacheCreation, &normalizedRead); err != nil {
 			return err
 		}
+		if identityOverCap {
+			return ErrSessionScanBudget
+		}
+		if len(providerKey) > maxSessionDisplayFieldBytes+2 || len(authFileKey) > 512 || len(authIndexKey) > 512 {
+			oversizedIdentityBytes += len(providerKey) + len(authFileKey) + len(authIndexKey)
+			if oversizedIdentityBytes > maxSessionOversizedIdentityBytes {
+				return ErrSessionScanBudget
+			}
+		}
+		event.Credential = sessionEventCredentialDigest(providerKey, authFileKey, authIndexKey, event.AuthLabel, event.Account)
 		event.ClientCategory = usage.NormalizeClientCategory(rawCategory)
 		if event.ClientCategory == "" && strings.TrimSpace(rawCategory) == "" && strings.TrimSpace(rawUserAgent) != "" {
 			event.ClientCategory = usage.ClassifyUserAgent(rawUserAgent)
@@ -354,4 +424,33 @@ func strictSessionIdentity(digest, sessionID string) SessionIdentity {
 	}
 	// Keep session IDs byte-exact; only the digest is normalized.
 	return SessionIdentity{KeyDigest: digest, SessionID: sessionID}
+}
+
+func sessionEventCredentialDigest(providerKey, authFileKey, authIndexKey, authLabel, account string) string {
+	provID := strings.TrimSpace(providerKey)
+	fileID := strings.TrimSpace(authFileKey)
+	indexID := strings.TrimSpace(authIndexKey)
+	labelID := strings.TrimSpace(authLabel)
+	accountID := strings.TrimSpace(account)
+	if fileID == "" && indexID == "" && labelID == "" && accountID == "" {
+		return ""
+	}
+	h := sha256.New()
+	writePart := func(tag, value string) {
+		var n [4]byte
+		binary.LittleEndian.PutUint32(n[:], uint32(len(value)))
+		_, _ = h.Write([]byte(tag))
+		_, _ = h.Write(n[:])
+		_, _ = h.Write([]byte(value))
+	}
+	writePart("p", provID)
+	if fileID != "" || indexID != "" {
+		writePart("f", fileID)
+		writePart("i", indexID)
+	} else {
+		writePart("l", labelID)
+		writePart("a", accountID)
+	}
+	var sum [sha256.Size]byte
+	return "cred:" + base64.RawURLEncoding.EncodeToString(h.Sum(sum[:0]))
 }

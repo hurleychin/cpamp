@@ -1103,6 +1103,17 @@ export interface AnalyticsSessionDetailRequest {
   cursor?: string;
   limit?: number;
 }
+export interface AnalyticsSessionCompositionRow {
+  dimension: 'model' | 'credential';
+  label: string;
+  provider?: string;
+  credential_id?: string;
+  auth_file?: string;
+  auth_index?: string;
+  auth_label?: string;
+  account?: string;
+  metrics: SessionMetrics;
+}
 export interface AnalyticsSessionDetailResponse {
   session: AnalyticsSessionRow;
   section: AnalyticsSessionSection;
@@ -1110,7 +1121,7 @@ export interface AnalyticsSessionDetailResponse {
   nodes: Array<{ ref: string; parent_ref: string | null; label: string; depth: number; own: SessionMetrics; inclusive: SessionMetrics; anomalies: string[] }>;
   timeline: Array<{ from_ms: number; to_ms: number; metrics: SessionMetrics }>;
   timeline_bucket_ms?: number;
-  composition: Array<{ dimension: 'model' | 'credential'; label: string; provider?: string; metrics: SessionMetrics }>;
+  composition: AnalyticsSessionCompositionRow[];
   requests: Array<{
     ref: string;
     timestamp_ms: number;

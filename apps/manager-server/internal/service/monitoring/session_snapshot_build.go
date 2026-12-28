@@ -48,12 +48,20 @@ func (t sessionTotals) metrics() SessionMetrics {
 }
 
 type sessionEvidence struct {
-	node                                  *sessionNode
-	timestamp                             int64
-	model, provider, credential, category string
-	metrics                               sessionTotals
+	node                                                      *sessionNode
+	timestamp                                                 int64
+	model, provider, rawProvider, credential, category        string
+	rawProviderOversized                                      bool
+	authFile, authIndex, authLabel, account                   string
+	metrics                                                   sessionTotals
 }
-
+type sessionCredentialMeta struct {
+	provider  string
+	authFile  string
+	authIndex string
+	authLabel string
+	account   string
+}
 type sessionInput struct {
 	truncated  bool
 	incomplete bool
@@ -97,23 +105,38 @@ func (in *sessionInput) addEvent(event usageeventrepo.SessionEvent, prices map[s
 			metric.cost = cost
 		}
 	}
-	// Model/provider are the normal display dimensions, not billing names,
-	// credential labels, session identifiers, or the client Key digest.
+	// Project bounded display-safe candidates; secret/digest/session-ID checks
+	// run once per distinct value inside sessionDisplayProjection.
 	modelName := sessionDisplayCandidate(event.AnalyticsModel)
 	provider := sessionDisplayCandidate(event.Provider)
-	credential := event.Credential
-	if credential != "" && provider != "" {
-		credential = provider + "\x00" + credential
-	} else {
-		credential = ""
+	rawProvider := sessionDisplayCandidate(event.RawProvider)
+	rawProviderOversized := event.RawProviderOversized ||
+		(strings.TrimSpace(event.RawProvider) != "" && rawProvider == "") ||
+		(strings.TrimSpace(event.Provider) != "" && provider == "")
+	rawAuthFile := event.AuthFile
+	if rawAuthFile == "" && strings.HasPrefix(event.Credential, "file:") {
+		rawAuthFile = strings.TrimPrefix(event.Credential, "file:")
 	}
-	in.eventBytes += 208 + len(modelName) + len(provider) + len(credential) + len(category)
+	rawAuthIndex := event.AuthIndex
+	if rawAuthIndex == "" && strings.HasPrefix(event.Credential, "index:") {
+		rawAuthIndex = strings.TrimPrefix(event.Credential, "index:")
+	}
+	authFile := sessionDisplayCandidate(rawAuthFile)
+	authIndex := sessionDisplayCandidate(rawAuthIndex)
+	authLabel := sessionDisplayCandidate(event.AuthLabel)
+	account := sessionDisplayCandidate(event.Account)
+	credential := sessionEvidenceCredentialKey(event.Credential, event.RawProvider, event.Provider, rawAuthFile, rawAuthIndex, authLabel, account)
+	in.eventBytes += 256 + len(modelName) + len(provider) + len(rawProvider) + len(credential) + len(category) +
+		len(authFile) + len(authIndex) + len(authLabel) + len(account)
 	if in.eventBytes+in.graph.bytes > maxSessionInputBytes {
 		return ErrSessionQueryBudget
 	}
 	in.events = append(in.events, sessionEvidence{
 		node: node, timestamp: event.TimestampMS, model: modelName, provider: provider,
-		credential: credential, category: category, metrics: metric,
+		rawProvider: rawProvider, rawProviderOversized: rawProviderOversized,
+		credential: credential, category: category,
+		authFile: authFile, authIndex: authIndex, authLabel: authLabel, account: account,
+		metrics: metric,
 	})
 	return nil
 }
@@ -126,14 +149,65 @@ const (
 
 func sessionDisplayCandidate(value string) string {
 	value = strings.TrimSpace(value)
-	if len(value) > maxSessionDisplayBytes {
+	if value == "" || len(value) > maxSessionDisplayBytes {
 		return ""
 	}
-	return value
+	// Clone detaches trimmed substrings from larger backing allocations so memory
+	// counters accurately reflect retained string storage.
+	return strings.Clone(value)
+}
+
+func sessionEvidenceCredentialKey(credential, rawProvider, provider, authFile, authIndex, authLabel, account string) string {
+	if strings.HasPrefix(credential, "cred:") && len(credential) <= 64 {
+		return strings.Clone(credential)
+	}
+	provID := strings.TrimSpace(provider)
+	if provID == "" {
+		provID = strings.TrimSpace(rawProvider)
+	}
+	fileID := strings.TrimSpace(authFile)
+	indexID := strings.TrimSpace(authIndex)
+	legacyCred := strings.TrimSpace(credential)
+	if fileID == "" && indexID == "" && legacyCred == "" && authLabel == "" && account == "" {
+		return ""
+	}
+	h := sha256.New()
+	writePart := func(tag, value string) {
+		var n [4]byte
+		binary.LittleEndian.PutUint32(n[:], uint32(len(value)))
+		_, _ = h.Write([]byte(tag))
+		_, _ = h.Write(n[:])
+		_, _ = h.Write([]byte(value))
+	}
+	writePart("p", provID)
+	if fileID != "" || indexID != "" {
+		writePart("f", fileID)
+		writePart("i", indexID)
+	} else if legacyCred != "" {
+		writePart("c", legacyCred)
+	} else {
+		writePart("l", authLabel)
+		writePart("a", account)
+	}
+	var sum [sha256.Size]byte
+	return "cred:" + base64.RawURLEncoding.EncodeToString(h.Sum(sum[:0]))
+}
+
+func containsRawRequestMarker(value string) bool {
+	const marker = "raw-request-"
+	if len(value) < len(marker) {
+		return false
+	}
+	for i := 0; i <= len(value)-len(marker); i++ {
+		if strings.EqualFold(value[i:i+len(marker)], marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func sessionDisplaySafe(value string) bool {
-	if usage.ContainsCredential(value) {
+	if usage.ContainsCredential(value) || containsRawRequestMarker(value) {
 		return false
 	}
 	// Key digests are not display dimensions, even when embedded or belonging
@@ -152,7 +226,6 @@ func sessionDisplaySafe(value string) bool {
 	}
 	return true
 }
-
 // sessionDisplayProjection is built from the complete bounded graph, including
 // edge-only and unresolved nodes. Never retain it in the snapshot cache.
 type sessionDisplayProjection struct {
@@ -324,7 +397,38 @@ func assembleSessionSnapshot(ctx context.Context, in *sessionInput, window Analy
 		if err != nil {
 			return nil, err
 		}
-		event.provider, err = display.label(sessionPublicProvider(event.provider))
+		if event.rawProviderOversized {
+			event.provider = ""
+		} else {
+			if event.rawProvider != "" {
+				safeRaw, rawErr := display.label(event.rawProvider)
+				if rawErr != nil {
+					return nil, rawErr
+				}
+				if safeRaw == "" {
+					event.provider = ""
+				}
+			}
+			if event.provider != "" {
+				event.provider, err = display.label(event.provider)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		event.authFile, err = display.label(event.authFile)
+		if err != nil {
+			return nil, err
+		}
+		event.authIndex, err = display.label(event.authIndex)
+		if err != nil {
+			return nil, err
+		}
+		event.authLabel, err = display.label(event.authLabel)
+		if err != nil {
+			return nil, err
+		}
+		event.account, err = display.label(event.account)
 		if err != nil {
 			return nil, err
 		}
@@ -502,7 +606,7 @@ func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuild
 	buckets := make(map[bucket]sessionTotals)
 	models := make(map[string]sessionTotals)
 	credentials := make(map[string]sessionTotals)
-	credentialProviders := make(map[string]string)
+	credentialMeta := make(map[string]sessionCredentialMeta)
 	bucketMS := sessionTimelineBucketSizeMS(root.last - root.first)
 	detail.bucketMS = bucketMS
 	// Retain only display-safe evidence. The graph, raw IDs/digests and
@@ -525,10 +629,24 @@ func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuild
 			value.add(e.metrics)
 			group.by[group.id] = value
 		}
-		if e.credential != "" && e.provider != "" {
-			if _, exists := credentialProviders[e.credential]; !exists {
-				credentialProviders[e.credential] = e.provider
+		if e.credential != "" {
+			meta := credentialMeta[e.credential]
+			if meta.provider == "" && e.provider != "" {
+				meta.provider = e.provider
 			}
+			if meta.authFile == "" && e.authFile != "" {
+				meta.authFile = e.authFile
+			}
+			if meta.authIndex == "" && e.authIndex != "" {
+				meta.authIndex = e.authIndex
+			}
+			if meta.authLabel == "" && e.authLabel != "" {
+				meta.authLabel = e.authLabel
+			}
+			if meta.account == "" && e.account != "" {
+				meta.account = e.account
+			}
+			credentialMeta[e.credential] = meta
 		}
 		eventMetrics := e.metrics.metrics()
 		var nodeRef, nodeLabel string
@@ -544,6 +662,9 @@ func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuild
 		}
 	}
 	s.bytes += 384 * (len(buckets) + len(models) + len(credentials))
+	for _, meta := range credentialMeta {
+		s.bytes += len(meta.provider) + len(meta.authFile) + len(meta.authIndex) + len(meta.authLabel) + len(meta.account)
+	}
 	if s.bytes > maxSessionSnapshotBytes {
 		return ErrSessionQueryBudget
 	}
@@ -557,7 +678,7 @@ func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuild
 		return cmp.Compare(a.ToMS, b.ToMS)
 	})
 	detail.composition = appendSessionComposition(detail.composition, "model", models, nil)
-	detail.composition = appendSessionComposition(detail.composition, "credential", credentials, credentialProviders)
+	detail.composition = appendSessionComposition(detail.composition, "credential", credentials, credentialMeta)
 	s.roots[row.Ref] = index
 	s.result.Rows = append(s.result.Rows, row)
 	s.details = append(s.details, detail)
@@ -573,20 +694,7 @@ func sessionSortedSet(set map[string]struct{}) []string {
 	return out
 }
 
-// Provider is an open-text ingestion field. Only public category names leave the snapshot builder;
-// the original provider remains part of the internal credential grouping key.
-func sessionPublicProvider(value string) string {
-	switch value := strings.ToLower(strings.TrimSpace(value)); value {
-	case "anthropic", "antigravity", "claude", "codex", "copilot", "deepseek", "gemini", "gemini-cli",
-		"github-copilot", "google", "iflow", "interactions", "kimi", "openai", "openai-compatibility", "openrouter",
-		"qwen", "vertex", "vertex-ai", "workbuddy", "workbuddy-ai-provider", "workbuddy-provider", "xai":
-		return value
-	default:
-		return ""
-	}
-}
-
-func appendSessionComposition(out []AnalyticsSessionCompositionRow, dimension string, totals map[string]sessionTotals, providers map[string]string) []AnalyticsSessionCompositionRow {
+func appendSessionComposition(out []AnalyticsSessionCompositionRow, dimension string, totals map[string]sessionTotals, metaByKey map[string]sessionCredentialMeta) []AnalyticsSessionCompositionRow {
 	keys := make([]string, 0, len(totals))
 	for key := range totals {
 		keys = append(keys, key)
@@ -599,19 +707,44 @@ func appendSessionComposition(out []AnalyticsSessionCompositionRow, dimension st
 	})
 	var credentialNumber int
 	for _, key := range keys {
-		label := key
-		provider := ""
+		row := AnalyticsSessionCompositionRow{
+			Dimension: dimension,
+			Label:     key,
+			Metrics:   totals[key].metrics(),
+		}
 		switch {
 		case key == "":
-			label = "—"
+			row.Label = "—"
 		case dimension == "credential":
 			credentialNumber++
-			label = fmt.Sprintf("Credential %d", credentialNumber)
-			if providers != nil {
-				provider = providers[key]
+			var meta sessionCredentialMeta
+			if metaByKey != nil {
+				meta = metaByKey[key]
+			}
+			row.Provider = meta.provider
+			row.AuthFile = meta.authFile
+			row.AuthIndex = meta.authIndex
+			row.AuthLabel = meta.authLabel
+			row.Account = meta.account
+			if meta.authFile != "" {
+				row.CredentialID = meta.authFile
+			} else if meta.authIndex != "" {
+				row.CredentialID = meta.authIndex
+			}
+			switch {
+			case meta.authLabel != "":
+				row.Label = meta.authLabel
+			case meta.account != "":
+				row.Label = meta.account
+			case meta.authFile != "":
+				row.Label = meta.authFile
+			case meta.authIndex != "":
+				row.Label = meta.authIndex
+			default:
+				row.Label = fmt.Sprintf("Credential %d", credentialNumber)
 			}
 		}
-		out = append(out, AnalyticsSessionCompositionRow{Dimension: dimension, Label: label, Provider: provider, Metrics: totals[key].metrics()})
+		out = append(out, row)
 	}
 	return out
 }

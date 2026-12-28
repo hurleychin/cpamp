@@ -119,10 +119,15 @@ type AnalyticsSessionTimelineRow struct {
 }
 
 type AnalyticsSessionCompositionRow struct {
-	Dimension string         `json:"dimension"`
-	Label     string         `json:"label"`
-	Provider  string         `json:"provider,omitempty"`
-	Metrics   SessionMetrics `json:"metrics"`
+	Dimension    string         `json:"dimension"`
+	Label        string         `json:"label"`
+	Provider     string         `json:"provider,omitempty"`
+	CredentialID string         `json:"credential_id,omitempty"`
+	AuthFile     string         `json:"auth_file,omitempty"`
+	AuthIndex    string         `json:"auth_index,omitempty"`
+	AuthLabel    string         `json:"auth_label,omitempty"`
+	Account      string         `json:"account,omitempty"`
+	Metrics      SessionMetrics `json:"metrics"`
 }
 
 type AnalyticsSessionRequestRow struct {

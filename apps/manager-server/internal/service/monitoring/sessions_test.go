@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/store"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/usage"
@@ -45,7 +46,7 @@ func insertSessionFixtureEvent(t *testing.T, db *sql.DB, event sessionFixtureEve
 		input_tokens,cached_tokens,total_tokens,created_at_ms
 	) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		"raw-request-"+event.id, event.id, timestamp, time.UnixMilli(timestamp).Format(time.RFC3339Nano), "openai", event.model,
-		event.key, event.session, event.parent, event.credential, "private-index", sessionFixtureKeyA, sessionFixtureKeyA,
+		event.key, event.session, event.parent, event.credential, "cred-index-1", sessionFixtureKeyA, sessionFixtureKeyA,
 		"private-upstream-source", "codex", event.failed, tokens, cacheTokens, tokens, timestamp); err != nil {
 		t.Fatalf("seed event %s: %v", event.id, err)
 	}
@@ -69,8 +70,8 @@ func TestAnalyticsSessionsStrictLineageAndMetricScope(t *testing.T) {
 		{id: "root-a-outside", key: sessionFixtureKeyA, session: root, at: -2000},
 		{id: "anchor-outside", key: sessionFixtureKeyA, session: anchor, parent: root, at: -1000},
 		{id: "other-outside", key: sessionFixtureKeyA, session: other, at: -1000},
-		{id: "side", key: sessionFixtureKeyA, session: side, parent: root, model: "test-priced-model", credential: "sensitive-first.json", at: 1000},
-		{id: "dag-1", key: " " + strings.ToUpper(sessionFixtureKeyA) + " ", session: dag, parent: anchor, model: "test-priced-model", credential: "sensitive-second.json", at: 2000},
+		{id: "side", key: sessionFixtureKeyA, session: side, parent: root, model: "test-priced-model", credential: "openai-first.json", at: 1000},
+		{id: "dag-1", key: " " + strings.ToUpper(sessionFixtureKeyA) + " ", session: dag, parent: anchor, model: "test-priced-model", credential: "openai-second.json", at: 2000},
 		{id: "dag-2", key: sessionFixtureKeyA, session: dag, parent: side, at: 3000, failed: true},
 		{id: "dag-without-parent", key: sessionFixtureKeyA, session: dag, at: 3100},
 		{id: "root-b", key: sessionFixtureKeyB, session: root, at: 3500, zeroTokens: true},
@@ -133,15 +134,20 @@ func TestAnalyticsSessionsStrictLineageAndMetricScope(t *testing.T) {
 	}
 	composition := oneSessionSection(t, svc, a.Ref, "composition")
 	compositionRequests := map[string]int64{}
-	credentialWithProvider := 0
+	credentialLabels := map[string]string{}
 	for _, item := range composition.Composition {
 		compositionRequests[item.Dimension] += item.Metrics.Requests
 		if item.Dimension == "credential" && item.Label != "—" && item.Provider == "openai-compatibility" {
-			credentialWithProvider++
+			credentialLabels[item.Label] = item.CredentialID
 		}
 	}
-	if composition.Total != 5 || compositionRequests["model"] != 4 || compositionRequests["credential"] != 4 || len(composition.Composition) != 5 || credentialWithProvider != 3 {
-		t.Fatalf("wrong composition or missing credential provider: %+v", composition.Composition)
+	if composition.Total != 5 || compositionRequests["model"] != 4 || compositionRequests["credential"] != 4 || len(composition.Composition) != 5 || len(credentialLabels) != 3 {
+		t.Fatalf("wrong composition or missing concrete credentials: %+v", composition.Composition)
+	}
+	if credentialLabels["openai-first.json"] != "openai-first.json" ||
+		credentialLabels["openai-second.json"] != "openai-second.json" ||
+		credentialLabels["cred-index-1"] != "cred-index-1" {
+		t.Fatalf("unexpected concrete credential labels/ids: %+v", credentialLabels)
 	}
 	timeline := oneSessionSection(t, svc, a.Ref, "timeline")
 	if timeline.Total != 1 || len(timeline.Timeline) != 1 || timeline.Timeline[0].FromMS != *req.FromMS || timeline.Timeline[0].ToMS != *req.ToMS || timeline.Timeline[0].Metrics.Requests != 4 {
@@ -152,13 +158,12 @@ func TestAnalyticsSessionsStrictLineageAndMetricScope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, raw := range []string{"private-", "sensitive-", "raw-request-", sessionFixtureKeyA, sessionFixtureKeyB, "access_token_sha256"} {
+		for _, raw := range []string{"private-", "raw-request-", sessionFixtureKeyA, sessionFixtureKeyB, "access_token_sha256"} {
 			if strings.Contains(string(body), raw) {
 				t.Fatalf("raw identity escaped in wire payload: %s", body)
 			}
 		}
 	}
-
 	// Filtering billing/model activity must not filter the retained parent graph.
 	req.Filters = &Filters{Models: []string{"test-priced-model"}}
 	filtered, err := svc.AnalyticsSessions(t.Context(), req)
@@ -621,13 +626,99 @@ func TestAnalyticsSessionsClassifiesBlankClientCategoryReadOnly(t *testing.T) {
 	}
 }
 
-func TestSessionDetailOmitsUnrecognizedProviderLabels(t *testing.T) {
+func TestSessionDetailProjectsSafeCredentialsAndRedactsSensitiveFields(t *testing.T) {
 	st, db := openMonitoringTestStoreWithSQL(t)
-	for i, id := range []string{"provider-a", "provider-b", "provider-c"} {
-		insertSessionFixtureEvent(t, db, sessionFixtureEvent{id: id, key: sessionFixtureKeyA, session: "root", credential: "shared.json", at: int64(i+1) * 1000})
-	}
-	for _, pair := range [][2]string{{"provider-a", "personal account one.json"}, {"provider-b", "personal account two"}, {"provider-c", "codex"}} {
-		if _, err := db.ExecContext(t.Context(), `update usage_events set auth_provider_snapshot = ? where event_hash = ?`, pair[1], pair[0]); err != nil {
+	const leakedToken = "sk-proj-AbCdEf1234567890AbCdEf1234567890"
+	githubPat := "github_pat_" + strings.Repeat("a", 45)
+	cpampToken := "cpamp_" + strings.Repeat("b", 36)
+	sessToken := "sess-" + strings.Repeat("c", 36)
+	// Two oversized providers with identical 128-byte head, identical total length,
+	// and identical 128-byte tail, differing only in the middle byte.
+	overProvHead := strings.Repeat("p", 140)
+	overProvTail := strings.Repeat("q", 140)
+	oversizedProviderMidA := overProvHead + "A" + overProvTail
+	oversizedProviderMidB := overProvHead + "B" + overProvTail
+	// Two oversized auth files (> 512 bytes) with identical 128-byte head, identical total length,
+	// and identical 128-byte tail, differing only in the middle byte.
+	overFileHead := strings.Repeat("f", 280)
+	overFileTail := strings.Repeat("g", 280)
+	oversizedFileMidA := overFileHead + "1" + overFileTail
+	oversizedFileMidB := overFileHead + "2" + overFileTail
+	for i, spec := range []struct {
+		id, provider, authProvider, file, index, label, account string
+	}{
+		{
+			id: "cred-custom-provider", provider: "anyrouter-custom", authProvider: "anyrouter-custom",
+			file: "workbuddy-01.json", index: "7831f11b5c08a441", label: "seakee [CN]", account: "seakee@example.test",
+		},
+		{
+			id: "cred-secret-redacted", provider: leakedToken, authProvider: leakedToken,
+			file: leakedToken + ".json", index: sessionFixtureKeyA,
+			label: "Bearer " + leakedToken, account: "root-session-id-leak",
+		},
+		{
+			id: "cred-underscore-provider", provider: githubPat, authProvider: "",
+			file: "raw-request-leak-file.json", index: "raw-request-leak-index",
+			label: "RAW-REQUEST-leak-label", account: "prefix-raw-request-leak-account",
+		},
+		{
+			id: "cred-sess-token-and-session-id", provider: sessToken, authProvider: sessToken,
+			file: sessToken + ".json", index: "prefix-root-session-id-leak-suffix",
+			label: sessToken, account: "root-session-id-leak",
+		},
+		{
+			id: "cred-underscore-auth-provider", provider: "codex", authProvider: cpampToken,
+			file: "safe-file-with-cpamp-prov.json", index: "aa11bb22cc33dd44",
+			label: "Safe Label Under Redacted Provider", account: "",
+		},
+		{
+			id: "cred-same-file-idx-a", provider: "codex", authProvider: "codex",
+			file: "shared.json", index: "1111222233334444", label: "Shared File A", account: "",
+		},
+		{
+			id: "cred-same-file-idx-b", provider: "codex", authProvider: "codex",
+			file: "shared.json", index: "5555666677778888", label: "Shared File B", account: "",
+		},
+		{
+			id: "cred-blank-provider-a", provider: "", authProvider: "",
+			file: "", index: "blank-prov-idx-a", label: "Blank Prov A", account: "",
+		},
+		{
+			id: "cred-blank-provider-b", provider: "", authProvider: "",
+			file: "", index: "blank-prov-idx-b", label: "Blank Prov B", account: "",
+		},
+		// Two events sharing exact oversizedProviderMidA + same auth_index must merge (2 requests),
+		// while oversizedProviderMidB with identical head/len/tail + same auth_index stays separate (1 request).
+		{
+			id: "cred-oversized-provider-a-1", provider: oversizedProviderMidA, authProvider: oversizedProviderMidA,
+			file: "", index: "same-over-prov-idx", label: "Over Prov Mid A", account: "",
+		},
+		{
+			id: "cred-oversized-provider-a-2", provider: oversizedProviderMidA, authProvider: oversizedProviderMidA,
+			file: "", index: "same-over-prov-idx", label: "Over Prov Mid A", account: "",
+		},
+		{
+			id: "cred-oversized-provider-b", provider: oversizedProviderMidB, authProvider: oversizedProviderMidB,
+			file: "", index: "same-over-prov-idx", label: "Over Prov Mid B", account: "",
+		},
+		// Two oversized auth_files (> 512 bytes) with identical head/len/tail and same provider/index must stay separate.
+		{
+			id: "cred-oversized-file-a", provider: "codex", authProvider: "codex",
+			file: oversizedFileMidA, index: "same-over-file-idx", label: "Over File Mid A", account: "",
+		},
+		{
+			id: "cred-oversized-file-b", provider: "codex", authProvider: "codex",
+			file: oversizedFileMidB, index: "same-over-file-idx", label: "Over File Mid B", account: "",
+		},
+		{
+			id: "cred-codex-index", provider: "codex", authProvider: "codex",
+			file: "", index: "e37bdf478d1b4244", label: "", account: "",
+		},
+	} {
+		insertSessionFixtureEvent(t, db, sessionFixtureEvent{id: spec.id, key: sessionFixtureKeyA, session: "root-session-id-leak", credential: spec.file, at: int64(i+1) * 500})
+		if _, err := db.ExecContext(t.Context(),
+			`update usage_events set provider = ?, auth_provider_snapshot = ?, auth_file_snapshot = ?, auth_index = ?, auth_label_snapshot = ?, account_snapshot = ? where event_hash = ?`,
+			spec.provider, spec.authProvider, spec.file, spec.index, spec.label, spec.account, spec.id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -639,22 +730,133 @@ func TestSessionDetailOmitsUnrecognizedProviderLabels(t *testing.T) {
 	if len(list.Rows) != 1 {
 		t.Fatalf("want 1 session, got %d", len(list.Rows))
 	}
-	for _, section := range []string{"requests", "composition"} {
-		detail := oneSessionSection(t, svc, list.Rows[0].Ref, section)
-		payload, err := json.Marshal(detail)
-		if err != nil || strings.Contains(string(payload), "personal account") || strings.Contains(string(payload), "shared.json") || !strings.Contains(string(payload), `"provider":"codex"`) {
-			t.Fatalf("invalid %s provider projection: %s (%v)", section, payload, err)
-		}
-		if section == "composition" {
-			var groups int
-			for _, item := range detail.Composition {
-				if item.Dimension == "credential" && item.Metrics.Requests == 1 {
-					groups++
-				}
-			}
-			if groups != 3 {
-				t.Fatalf("want 3 distinct anonymous credential groups, got %d", groups)
-			}
+	composition, err := svc.AnalyticsSessionDetail(AnalyticsSessionDetailRequest{SessionRef: list.Rows[0].Ref, Section: "composition", Limit: new(50)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests, err := svc.AnalyticsSessionDetail(AnalyticsSessionDetailRequest{SessionRef: list.Rows[0].Ref, Section: "requests", Limit: new(50)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal([]any{composition, requests})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(payload)
+	lowerBody := strings.ToLower(body)
+	for _, forbidden := range []string{
+		strings.ToLower(leakedToken),
+		strings.ToLower(githubPat),
+		strings.ReplaceAll(strings.ToLower(githubPat), "_", "-"),
+		strings.ToLower(cpampToken),
+		strings.ReplaceAll(strings.ToLower(cpampToken), "_", "-"),
+		strings.ToLower(sessToken),
+		"raw-request-",
+		"root-session-id-leak",
+		strings.ToLower(sessionFixtureKeyA),
+		strings.Repeat("p", 40),
+		strings.Repeat("f", 40),
+	} {
+		if strings.Contains(lowerBody, forbidden) {
+			t.Fatalf("sensitive or oversized value %q escaped in session detail payload: %s", forbidden, body)
 		}
 	}
+
+	var credRows []AnalyticsSessionCompositionRow
+	for _, item := range composition.Composition {
+		if item.Dimension == "credential" {
+			credRows = append(credRows, item)
+		}
+	}
+	// 15 events across 14 distinct credential identities (oversizedProviderMidA has 2 identical events).
+	if len(credRows) != 14 {
+		t.Fatalf("want 14 distinct credential composition rows, got %d (%+v)", len(credRows), credRows)
+	}
+	byLabel := map[string]AnalyticsSessionCompositionRow{}
+	var fallbackRows int
+	for _, item := range credRows {
+		if item.Label == "—" {
+			t.Fatalf("distinct credentials collapsed into empty fallback row: %+v", credRows)
+		}
+		if strings.HasPrefix(item.Label, "Credential ") {
+			fallbackRows++
+			continue
+		}
+		byLabel[item.Label] = item
+	}
+	if fallbackRows != 3 {
+		t.Fatalf("want 3 fully redacted fallback Credential rows, got %d (%+v)", fallbackRows, credRows)
+	}
+	customRow, ok := byLabel["seakee [CN]"]
+	if !ok || customRow.Provider != "anyrouter-custom" || customRow.CredentialID != "workbuddy-01.json" || customRow.AuthIndex != "7831f11b5c08a441" {
+		t.Fatalf("custom provider concrete credential mismatch: %+v", credRows)
+	}
+	if row, ok := byLabel["Safe Label Under Redacted Provider"]; !ok || row.Provider != "" || row.AuthIndex != "aa11bb22cc33dd44" {
+		t.Fatalf("redacted auth_provider_snapshot should clear provider while preserving safe metadata: %+v", row)
+	}
+	if row, ok := byLabel["Over Prov Mid A"]; !ok || row.Metrics.Requests != 2 || row.Provider != "" {
+		t.Fatalf("identical oversized provider rows should merge into 2 requests with cleared provider, got %+v", row)
+	}
+	for _, label := range []string{
+		"Shared File A", "Shared File B", "Blank Prov A", "Blank Prov B",
+		"Over Prov Mid B", "Over File Mid A", "Over File Mid B",
+	} {
+		row, ok := byLabel[label]
+		if !ok || row.Metrics.Requests != 1 {
+			t.Fatalf("expected isolated credential row %q with 1 request, got %+v", label, credRows)
+		}
+	}
+	if row, ok := byLabel["e37bdf478d1b4244"]; !ok || row.Provider != "codex" || row.CredentialID != "e37bdf478d1b4244" {
+		t.Fatalf("codex index-only credential mismatch: %+v", credRows)
+	}
+}
+
+func TestSessionDisplayCandidateBoundsAndDetachesBackingStorage(t *testing.T) {
+	if got := sessionDisplayCandidate(strings.Repeat("a", maxSessionDisplayBytes+1)); got != "" {
+		t.Fatalf("expected oversized candidate to be dropped, got len=%d", len(got))
+	}
+	padded := strings.Repeat(" ", 4096) + "codex" + strings.Repeat(" ", 4096)
+	got := sessionDisplayCandidate(padded)
+	if got != "codex" {
+		t.Fatalf("got %q, want %q", got, "codex")
+	}
+	// Cloning must not retain a slice pointer inside padded's backing array.
+	gotPtr := uintptr(unsafe.Pointer(unsafe.StringData(got)))
+	basePtr := uintptr(unsafe.Pointer(unsafe.StringData(padded)))
+	if gotPtr >= basePtr && gotPtr < basePtr+uintptr(len(padded)) {
+		t.Fatalf("sessionDisplayCandidate retained backing array of padded string (%x within [%x, %x))", gotPtr, basePtr, basePtr+uintptr(len(padded)))
+	}
+}
+
+func TestAnalyticsSessionsRejectsOverBudgetCredentialIdentityBytes(t *testing.T) {
+	t.Run("single field over per-field identity cap", func(t *testing.T) {
+		st, db := openMonitoringTestStoreWithSQL(t)
+		insertSessionFixtureEvent(t, db, sessionFixtureEvent{id: "huge-field", key: sessionFixtureKeyA, session: "root-huge-field", at: 1000})
+		huge := strings.Repeat("x", 70*1024)
+		if _, err := db.ExecContext(t.Context(),
+			`update usage_events set auth_file_snapshot = ?, auth_index = 'idx-1' where event_hash = 'huge-field'`, huge); err != nil {
+			t.Fatal(err)
+		}
+		svc := New(st)
+		if _, err := svc.AnalyticsSessions(t.Context(), sessionFixtureRequest()); !errors.Is(err, ErrSessionQueryBudget) {
+			t.Fatalf("expected ErrSessionQueryBudget for >64KiB identity field, got %v", err)
+		}
+	})
+
+	t.Run("aggregate oversized identity bytes over scan budget", func(t *testing.T) {
+		st, db := openMonitoringTestStoreWithSQL(t)
+		large := strings.Repeat("y", 60*1024)
+		for i := range 80 {
+			id := fmt.Sprintf("agg-%d", i)
+			insertSessionFixtureEvent(t, db, sessionFixtureEvent{id: id, key: sessionFixtureKeyA, session: "root-agg-budget", at: int64(i+1) * 50})
+			if _, err := db.ExecContext(t.Context(),
+				`update usage_events set auth_file_snapshot = ?, auth_index = 'idx-1' where event_hash = ?`, large, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		svc := New(st)
+		if _, err := svc.AnalyticsSessions(t.Context(), sessionFixtureRequest()); !errors.Is(err, ErrSessionQueryBudget) {
+			t.Fatalf("expected ErrSessionQueryBudget for >4MiB aggregate oversized identities, got %v", err)
+		}
+	})
 }

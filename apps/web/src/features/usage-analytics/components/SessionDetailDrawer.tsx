@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/Button';
 import { Drawer } from '@/components/ui/Drawer';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
+import type { AnalyticsSessionCompositionRow } from '@/services/api/usageService';
 import { formatCompactNumber } from '@/utils/usage';
 import type { SessionsState } from '../hooks/useSessions';
 import { SessionTimelineChart } from '../charts/SessionTimelineChart';
@@ -38,7 +39,138 @@ import styles from './SessionDetailDrawer.module.scss';
 
 const KNOWN_ANOMALIES = ['missing_parent', 'cycle', 'cross_root', 'multiple_parents', 'untrusted_session'];
 const DETAIL_PAGE_SIZE = 25;
+const ANONYMOUS_CREDENTIAL_PATTERN = /^Credential (\d+)$/;
 
+interface ResolvedCompositionCredential {
+  primary: string;
+  provider?: string;
+  authIndex?: string;
+  authFile?: string;
+  credentialId?: string;
+  tooltip?: string;
+}
+
+const resolveCompositionCredential = (
+  item: AnalyticsSessionCompositionRow,
+  t: (key: string, opts?: Record<string, unknown>) => string
+): ResolvedCompositionCredential => {
+  const projectedLabel = item.auth_label?.trim() || undefined;
+  const projectedAccount = item.account?.trim() || undefined;
+  const projectedFile = item.auth_file?.trim() || undefined;
+  const projectedIndex = item.auth_index?.trim() || undefined;
+  const projectedCredentialId = item.credential_id?.trim() || undefined;
+  const projectedProvider = item.provider?.trim() || undefined;
+  const hasConcreteIdentity = Boolean(
+    projectedLabel || projectedAccount || projectedFile || projectedIndex || projectedCredentialId
+  );
+  const rawLabel = item.label.trim();
+
+  if (!hasConcreteIdentity) {
+    if (!rawLabel || rawLabel === '—') {
+      return { primary: '—', provider: projectedProvider };
+    }
+    if (ANONYMOUS_CREDENTIAL_PATTERN.test(rawLabel)) {
+      return {
+        primary: sessionDisplayLabel(rawLabel, t, 'credential'),
+        provider: projectedProvider,
+      };
+    }
+    return { primary: rawLabel, provider: projectedProvider };
+  }
+
+  // Render strictly backend Sessions-projected fields so every displayed value
+  // passes the server-side display projection boundary.
+  const primary =
+    projectedLabel ||
+    projectedAccount ||
+    projectedFile ||
+    projectedIndex ||
+    projectedCredentialId ||
+    rawLabel ||
+    '—';
+
+  const tooltipParts = Array.from(
+    new Set(
+      [projectedProvider, primary, projectedAccount, projectedFile, projectedIndex]
+        .map(v => v?.trim())
+        .filter((v): v is string => Boolean(v && v !== '-'))
+    )
+  );
+  return {
+    primary,
+    provider: projectedProvider,
+    authIndex: projectedIndex,
+    authFile: projectedFile,
+    credentialId: projectedCredentialId,
+    tooltip: tooltipParts.length > 0 ? tooltipParts.join(' · ') : undefined,
+  };
+};
+const computeCredentialDisambiguators = (
+  resolvedCreds: ResolvedCompositionCredential[]
+): Array<string | undefined> => {
+  const groups = new Map<string, number[]>();
+  resolvedCreds.forEach((cred, idx) => {
+    const sig = `${cred.provider ?? ''}\u0000${cred.primary}`;
+    const list = groups.get(sig);
+    if (list) {
+      list.push(idx);
+    } else {
+      groups.set(sig, [idx]);
+    }
+  });
+
+  const out: Array<string | undefined> = new Array(resolvedCreds.length).fill(undefined);
+  for (const indices of groups.values()) {
+    if (indices.length <= 1) continue;
+
+    const withAuthIndex = indices.filter(i => Boolean(resolvedCreds[i].authIndex));
+    let prefixLen = 8;
+    if (withAuthIndex.length > 1) {
+      const fullIndices = withAuthIndex.map(i => resolvedCreds[i].authIndex!);
+      const maxLen = Math.max(...fullIndices.map(v => v.length));
+      const uniqueFullCount = new Set(fullIndices).size;
+      while (prefixLen < maxLen) {
+        const prefixSet = new Set(fullIndices.map(v => v.slice(0, prefixLen)));
+        if (prefixSet.size >= uniqueFullCount) break;
+        prefixLen += 4;
+      }
+    }
+
+    const assigned = new Map<string, number[]>();
+    for (const idx of indices) {
+      const cred = resolvedCreds[idx];
+      let candidate: string | undefined;
+      if (cred.authIndex) {
+        const shortIdx = cred.authIndex.slice(0, prefixLen);
+        candidate = !cred.primary.includes(shortIdx)
+          ? shortIdx
+          : cred.authFile && cred.authFile !== cred.primary
+            ? cred.authFile
+            : undefined;
+      } else if (cred.authFile && cred.authFile !== cred.primary) {
+        candidate = cred.authFile;
+      } else if (cred.credentialId && cred.credentialId !== cred.primary) {
+        candidate = cred.credentialId;
+      }
+      out[idx] = candidate;
+      const bucketKey = candidate ?? '';
+      const list = assigned.get(bucketKey);
+      if (list) {
+        list.push(idx);
+      } else {
+        assigned.set(bucketKey, [idx]);
+      }
+    }
+
+    for (const [bucketKey, sameRows] of assigned.entries()) {
+      if (sameRows.length <= 1) continue;
+      sameRows.forEach((rowIndex, order) => {
+        out[rowIndex] = bucketKey ? `${bucketKey} #${order + 1}` : `#${order + 1}`;
+      });
+    }
+  }
+  return out;
+};
 export function SessionDetailDrawer({ state }: { state: SessionsState }) {
   const { t, i18n } = useTranslation();
   const id = useId();
@@ -516,51 +648,88 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                             aria-label={t(`usage_analytics.sessions_dimension_${dimension}`)}
                           >
                             <h5>{t(`usage_analytics.sessions_dimension_${dimension}`)}</h5>
-                            {items.map(item => {
-                              const share =
-                                compositionBasis === 'cost'
-                                  ? item.metrics.cost_usd !== null && totalCost > 0
-                                    ? Math.min(1, Math.max(0, item.metrics.cost_usd / totalCost))
-                                    : null
-                                  : page.session.inclusive.requests > 0
-                                    ? Math.min(1, Math.max(0, item.metrics.requests / page.session.inclusive.requests))
-                                    : null;
-                              const credLabel =
+                            {(() => {
+                              const resolvedCreds =
                                 dimension === 'credential'
-                                  ? sessionDisplayLabel(item.label, t, 'credential')
-                                  : item.label;
-                              const displayTitle =
-                                dimension === 'credential' && item.provider
-                                  ? `${item.provider} · ${credLabel}`
-                                  : credLabel;
-                              const priceLabel = pricingNote(item.metrics);
-                              return (
-                                <div className={styles.compositionRow} key={item.label}>
-                                  <div className={styles.compositionTop}>
-                                    <span className={styles.entity}>
-                                      <AnalyticsEntityIcon
-                                        kind={dimension === 'credential' && item.provider ? 'provider' : dimension}
-                                        candidates={
-                                          dimension === 'credential' && item.provider
-                                            ? [item.provider]
-                                            : [item.label]
-                                        }
-                                      />
-                                      <strong>{displayTitle}</strong>
-                                    </span>
-                                    <span className={styles.numeric}>
-                                      {compositionBasis === 'cost' ? (
-                                        <>
-                                          <strong title={money(item.metrics.cost_usd)}>{compactMoney(item.metrics.cost_usd)}</strong>
-                                          {share !== null ? ` · ${rate(share)}` : ''}
-                                        </>
-                                      ) : (
-                                        <>
-                                          <strong>{number(item.metrics.requests)}</strong> · {rate(share)}
-                                        </>
-                                      )}
-                                    </span>
-                                  </div>
+                                  ? items.map(item => resolveCompositionCredential(item, t))
+                                  : null;
+                              const credDisambiguators = resolvedCreds
+                                ? computeCredentialDisambiguators(resolvedCreds)
+                                : null;
+                              const seenKeys = new Map<string, number>();
+                              return items.map((item, idx) => {
+                                const share =
+                                  compositionBasis === 'cost'
+                                    ? item.metrics.cost_usd !== null && totalCost > 0
+                                      ? Math.min(1, Math.max(0, item.metrics.cost_usd / totalCost))
+                                      : null
+                                    : page.session.inclusive.requests > 0
+                                      ? Math.min(1, Math.max(0, item.metrics.requests / page.session.inclusive.requests))
+                                      : null;
+                                const resolved = resolvedCreds ? resolvedCreds[idx] : null;
+                                const disambiguator = credDisambiguators ? credDisambiguators[idx] : undefined;
+                                const secondaryParts = resolved
+                                  ? [
+                                      resolved.provider && resolved.provider !== resolved.primary
+                                        ? resolved.provider
+                                        : null,
+                                      disambiguator ?? null,
+                                    ].filter((v): v is string => Boolean(v))
+                                  : [];
+                                const primaryLabel = resolved ? resolved.primary : item.label;
+                                const secondaryLabel = secondaryParts.join(' · ');
+                                const entityTooltip = resolved?.tooltip;
+                                const iconKind =
+                                  dimension === 'credential' && resolved?.provider ? 'provider' : dimension;
+                                const iconCandidates =
+                                  dimension === 'credential' && resolved?.provider
+                                    ? [resolved.provider, primaryLabel]
+                                    : [primaryLabel];
+                                const priceLabel = pricingNote(item.metrics);
+                                const baseRowKey = [
+                                  dimension,
+                                  item.provider ?? '',
+                                  item.auth_index ?? '',
+                                  item.auth_file ?? '',
+                                  item.credential_id ?? '',
+                                  item.auth_label ?? '',
+                                  item.account ?? '',
+                                  item.label,
+                                ].join('\u0000');
+                                const seenCount = (seenKeys.get(baseRowKey) ?? 0) + 1;
+                                seenKeys.set(baseRowKey, seenCount);
+                                const rowKey = seenCount === 1 ? baseRowKey : `${baseRowKey}\u0000${seenCount}`;
+                                return (
+                                  <div
+                                    className={styles.compositionRow}
+                                    key={rowKey}
+                                    data-testid={`composition-${dimension}-row-${idx}`}
+                                  >
+                                    <div className={styles.compositionTop}>
+                                      <span className={styles.entity} title={entityTooltip}>
+                                        <AnalyticsEntityIcon kind={iconKind} candidates={iconCandidates} />
+                                        <span className={styles.entityTextGroup}>
+                                          <strong>{primaryLabel}</strong>
+                                          {secondaryLabel ? (
+                                            <span className={styles.entitySubMeta}>{secondaryLabel}</span>
+                                          ) : null}
+                                        </span>
+                                      </span>
+                                      <span className={styles.numeric}>
+                                        {compositionBasis === 'cost' ? (
+                                          <>
+                                            <strong title={money(item.metrics.cost_usd)}>
+                                              {compactMoney(item.metrics.cost_usd)}
+                                            </strong>
+                                            {share !== null ? ` · ${rate(share)}` : ''}
+                                          </>
+                                        ) : (
+                                          <>
+                                            <strong>{number(item.metrics.requests)}</strong> · {rate(share)}
+                                          </>
+                                        )}
+                                      </span>
+                                    </div>
                                   <div className={styles.barTrack} aria-hidden="true">
                                     {share !== null && share > 0 ? (
                                       <div
@@ -597,9 +766,10 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                                       </small>
                                     ) : null}
                                   </div>
-                                </div>
-                              );
-                            })}
+                                  </div>
+                                );
+                              });
+                            })()}
                           </section>
                         );
                       })}
