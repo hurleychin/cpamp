@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CUBE_COL } from './cubePivot';
 import {
+  adaptLegacyHeatmapToWeekdayCells,
   buildRhythmYearGrid,
   classifyRhythmCellStatus,
   computeRhythmBucketContributors,
@@ -671,5 +672,25 @@ describe('rhythmModel (UA-07 / AC-07)', () => {
       }
     );
     expect(gapGrid.dailyCells.find((c) => c.dateKey === '2025-01-11')?.status).toBe('before_storage');
+  });
+
+  it('sanitizes negative cost and out-of-range failure counts in adaptLegacyHeatmapToWeekdayCells', () => {
+    const cells = adaptLegacyHeatmapToWeekdayCells([
+      {
+        weekday: 2,
+        hour: 10,
+        requestCount: 4,
+        successCount: 0,
+        failureCount: 9,
+        totalTokens: -50,
+        estimatedCost: -1.25,
+        failureRate: 2.25,
+      },
+    ]);
+    expect(cells).toHaveLength(1);
+    expect(cells[0].costUsd).toBeNull();
+    expect(cells[0].failureRate).toBe(1);
+    expect(cells[0].failedCalls).toBe(4);
+    expect(cells[0].totalTokens).toBe(0);
   });
 });

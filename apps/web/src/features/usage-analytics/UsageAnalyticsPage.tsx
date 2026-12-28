@@ -6,6 +6,7 @@ import { IconInfo, IconShield, IconTriangleAlert } from '@/components/ui/icons';
 import { UsageCoverageWarning } from '@/components/usage/UsageCoverageWarning';
 import { useHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { useRequestMonitoringAvailability } from '@/hooks/useRequestMonitoringAvailability';
+import { useAuthStore } from '@/stores';
 import { downloadBlob } from '@/utils/download';
 import { AnalyticsFilterToolbar } from './components/AnalyticsFilterToolbar';
 import { EfficiencyTab, type EfficiencyDimension } from './components/EfficiencyTab';
@@ -23,9 +24,15 @@ import {
 } from '@/features/quota-history';
 import { useUsageAnalytics } from './hooks/useUsageAnalytics';
 import { useSessions } from './hooks/useSessions';
+import { createRhythmEnhancementsCache } from './hooks/useRhythmEnhancements';
 import { buildSessionsCsvExport, buildUsageAnalyticsCsvExport } from './model/csvExport';
 import type { CubeEntityRow } from './model/cubePivot';
 import { PricingUnavailableContext } from './model/displayHelpers';
+import type {
+  RhythmExtendedMetricKey,
+  RhythmViewMode,
+  RhythmYearSelection,
+} from './model/rhythmModel';
 import styles from './UsageAnalyticsPage.module.scss';
 function UsageAnalyticsPageInner() {
   const { t, i18n } = useTranslation();
@@ -148,6 +155,48 @@ function UsageAnalyticsPageInner() {
   );
   const [efficiencyDimension, setEfficiencyDimension] = useState<EfficiencyDimension>('models');
   const [efficiencyIncludePartial, setEfficiencyIncludePartial] = useState(false);
+  const rhythmRangeKey = `${usage.filters.timeRange}:${JSON.stringify(usage.filters.customRange ?? null)}`;
+  const [rhythmManualViewState, setRhythmManualViewState] = useState<{
+    rangeKey: string;
+    mode: RhythmViewMode;
+  } | null>(null);
+  const rhythmManualViewMode: RhythmViewMode | null =
+    rhythmManualViewState?.rangeKey === rhythmRangeKey ? rhythmManualViewState.mode : null;
+  const handleRhythmManualViewModeChange = useCallback(
+    (mode: RhythmViewMode | null) => {
+      setRhythmManualViewState(mode === null ? null : { rangeKey: rhythmRangeKey, mode });
+    },
+    [rhythmRangeKey]
+  );
+  const [rhythmYearSelection, setRhythmYearSelection] =
+    useState<RhythmYearSelection>('rolling365');
+  const [rhythmExtendedMetric, setRhythmExtendedMetric] =
+    useState<RhythmExtendedMetricKey | null>(null);
+  const authApiBase = useAuthStore((state) => state.apiBase);
+  const authManagementKey = useAuthStore((state) => state.managementKey) || '';
+  const rhythmAuthReadable =
+    monitoringAvailability.available ||
+    (monitoringAvailability.managerServiceAvailable &&
+      monitoringAvailability.reason === 'monitoring_disabled');
+  const rhythmAuthGuardKey = JSON.stringify([
+    usage.sessionsCanFetch !== false,
+    rhythmAuthReadable,
+    monitoringAvailability.serviceBase || '',
+    authApiBase,
+    authManagementKey,
+    usage.analyticsSecurityScopeKey ?? '',
+  ]);
+  const [rhythmCacheState, setRhythmCacheState] = useState(() => ({
+    guardKey: rhythmAuthGuardKey,
+    cache: createRhythmEnhancementsCache(),
+  }));
+  if (rhythmCacheState.guardKey !== rhythmAuthGuardKey) {
+    setRhythmCacheState({
+      guardKey: rhythmAuthGuardKey,
+      cache: createRhythmEnhancementsCache(),
+    });
+  }
+  const rhythmCache = rhythmCacheState.cache;
   const existingCsvExport = useMemo(
     () =>
       buildUsageAnalyticsCsvExport({
@@ -367,7 +416,17 @@ function UsageAnalyticsPageInner() {
             {usage.activeTab === 'sessions' ? <SessionsTab state={sessions} /> : null}
 
             {usage.activeTab === 'rhythm' ? (
-              <HeatmapTab usage={usage} pricingUnavailable={pricingUnavailable} />
+              <HeatmapTab
+                usage={usage}
+                pricingUnavailable={pricingUnavailable}
+                manualViewMode={rhythmManualViewMode}
+                onManualViewModeChange={handleRhythmManualViewModeChange}
+                yearSelection={rhythmYearSelection}
+                onYearSelectionChange={setRhythmYearSelection}
+                extendedMetricOverride={rhythmExtendedMetric}
+                onExtendedMetricOverrideChange={setRhythmExtendedMetric}
+                enhancementsCache={rhythmCache}
+              />
             ) : null}
           </div>
         </div>

@@ -73,29 +73,48 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
   const [selected, setSelected] = useState<{ scope: Scope; row: AnalyticsSessionRow } | null>(null);
   const [section, setSection] = useState<AnalyticsSessionSection>('tree');
   const [detailScopeMode, setDetailScopeMode] = useState<AnalyticsSessionDetailScopeMode>('window');
-  const [detail, setDetail] = useState<Detail | null>(null);
+  const [detailCache, setDetailCache] = useState<{
+    scope: Scope;
+    ref: string;
+    revision: number;
+    entries: Record<string, Detail>;
+  } | null>(null);
   const filters = useMemo(() => buildUsageAnalyticsTelemetryFilters(usage.filters, usage.credentialDisplayContext), [usage.filters, usage.credentialDisplayContext]);
   const filterJson = JSON.stringify(filters);
   const readable = availability.available || (availability.managerServiceAvailable && availability.reason === 'monitoring_disabled');
-  const active = routeActive && usage.activeTab === 'sessions' && usage.sessionsCanFetch && Boolean(serviceBase) && readable;
+  const canRender = usage.sessionsCanFetch && Boolean(serviceBase) && readable;
+  const active = routeActive && usage.activeTab === 'sessions' && canRender;
   const searchQuery = usage.debouncedSearchQuery;
   const rangeScope = getUsagePresentationRangeScopeKey(usage.filters, usage.bounds);
-  const scopeKey = JSON.stringify([apiBase, serviceBase, managementKey, rangeScope, { ...usage.filters, searchQuery }, filterJson, usage.browserTimeZone, active]);
+  const securityScope = usage.analyticsSecurityScopeKey ?? '';
+  const scopeKey = JSON.stringify([canRender, apiBase, serviceBase, managementKey, securityScope, rangeScope, { ...usage.filters, searchQuery }, filterJson, usage.browserTimeZone]);
   const scope = useMemo(() => ({ key: scopeKey }), [scopeKey]);
-  const current = active && snapshot?.scope === scope ? snapshot : null;
-  const row = selected?.scope === scope && current ? selected.row : null;
+  const current = canRender && snapshot?.scope === scope ? snapshot : null;
+  const row = active && selected?.scope === scope && current ? selected.row : null;
   const sessionRef = row?.ref;
   const selection = row?.reconcile_key || sessionRef;
   const detailScope = useMemo(
     () => ({ scope, ref: sessionRef, selection, section, scopeMode: detailScopeMode, revision: detailRevision }),
     [scope, sessionRef, selection, section, detailScopeMode, detailRevision]
   );
+  const [expiredRef, setExpiredRef] = useState<{ scope: Scope; ref: string } | null>(null);
+  const sessionExpired = Boolean(sessionRef && expiredRef && expiredRef.scope === scope && expiredRef.ref === sessionRef);
+  const detailEntryKey = `${section}:${detailScopeMode}`;
+  const cachedDetail =
+    sessionRef &&
+    !sessionExpired &&
+    detailCache &&
+    detailCache.scope === scope &&
+    detailCache.ref === sessionRef &&
+    detailCache.revision === detailRevision
+      ? (detailCache.entries[detailEntryKey] ?? null)
+      : null;
   const visibleDetail =
-    detail?.scope.scope === scope &&
-    detail.scope.selection === selection &&
-    detail.section === section &&
-    detail.scope.scopeMode === detailScopeMode
-      ? detail
+    cachedDetail &&
+    cachedDetail.scope.selection === selection &&
+    cachedDetail.section === section &&
+    cachedDetail.scope.scopeMode === detailScopeMode
+      ? cachedDetail
       : null;
   const fromMs = usage.bounds?.fromMs;
   const toMs = usage.bounds?.toMs;
@@ -109,26 +128,48 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     setSnapshot(null);
     setSelected(null);
     setDetailScopeMode('window');
-    setDetail(null);
+    setDetailCache(null);
+    setExpiredRef(null);
     setListStatus(null);
     setDetailStatus(null);
+  }
+  const [wasActive, setWasActive] = useState(active);
+  if (wasActive !== active) {
+    setWasActive(active);
+    if (!active) {
+      if (selected !== null) {
+        setSelected(null);
+        setDetailScopeMode('window');
+        setDetailCache(null);
+        setDetailStatus(null);
+      }
+      if (listStatus?.pending) {
+        setListStatus(
+          snapshot?.scope === scope && listStatus.key === requestIdentity
+            ? { key: requestIdentity, failure: null }
+            : null
+        );
+      }
+    }
   }
   const canLoad = active && fromMs !== undefined && toMs !== undefined;
   const listRead = listStatus?.key === requestIdentity ? listStatus : null;
   const detailRead = detailStatus?.key === detailScope ? detailStatus : null;
   const loading = canLoad && (!listRead || Boolean(listRead.pending));
-  const detailLoading = Boolean(sessionRef) && (!detailRead || Boolean(detailRead.pending));
+  const detailFailure: SessionFailure | null = sessionExpired ? 'expired' : (detailRead?.failure ?? null);
+  const detailLoading = Boolean(sessionRef) && !sessionExpired && (Boolean(detailRead?.pending) || (!visibleDetail && !detailRead));
   const failure = listRead?.failure ?? null;
-  const detailFailure = detailRead?.failure ?? null;
   const currentIdentity = useRef<typeof requestIdentity | null>(requestIdentity);
   const currentDetailScope = useRef<DetailScope | null>(detailScope);
+  const listOpGen = useRef(0);
   useLayoutEffect(() => { currentIdentity.current = requestIdentity; }, [requestIdentity]);
   useLayoutEffect(() => { currentDetailScope.current = detailScope; }, [detailScope]);
-  const refreshContext = useRef({ current, row });
-  useLayoutEffect(() => { refreshContext.current = { current, row }; }, [current, row]);
+  const refreshContext = useRef({ current, row, listRead, visibleDetail });
+  useLayoutEffect(() => { refreshContext.current = { current, row, listRead, visibleDetail }; }, [current, row, listRead, visibleDetail]);
   const pageController = useRef<AbortController | null>(null);
   const detailController = useRef<AbortController | null>(null);
   const revokeSnapshot = useCallback(() => {
+    listOpGen.current += 1;
     currentIdentity.current = null;
     currentDetailScope.current = null;
     pageController.current?.abort();
@@ -136,16 +177,30 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     setSnapshot(null);
     setSelected(null);
     setDetailScopeMode('window');
-    setDetail(null);
+    setDetailCache(null);
+    setExpiredRef(null);
   }, []);
   useEffect(() => () => { pageController.current?.abort(); }, [requestIdentity]);
   useEffect(() => () => { detailController.current?.abort(); }, [detailScope]);
+  useEffect(() => {
+    if (!active) {
+      listOpGen.current += 1;
+      pageController.current?.abort();
+      detailController.current?.abort();
+    }
+  }, [active]);
 
   useEffect(() => {
     if (!active || fromMs === undefined || toMs === undefined) return;
+    const { current: previous, row: previousRow, listRead: settledList } = refreshContext.current;
+    if (settledList && !settledList.pending && settledList.failure === null && previous) {
+      return;
+    }
+    listOpGen.current += 1;
+    const opGen = listOpGen.current;
+    pageController.current?.abort();
     const controller = new AbortController();
     let live = true;
-    const { current: previous, row: previousRow } = refreshContext.current;
     const sameListView = Boolean(previous && previous.sort === sort && previous.pageSize === pageSize);
     const selectedKey = previousRow?.reconcile_key;
     void trackSwrActivity(monitoringAnalyticsApi.getAnalyticsSessions(serviceBase, managementKey, {
@@ -154,8 +209,9 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
       sort, limit: pageSize,
       page: sameListView && previous && previous.page > 0 ? previous.page + 1 : undefined, selected_key: selectedKey,
     }, controller.signal)).then((response) => {
-      if (!live || currentIdentity.current !== requestIdentity) return;
+      if (!live || currentIdentity.current !== requestIdentity || listOpGen.current !== opGen) return;
       const page = Math.max(0, (response.page ?? 1) - 1);
+      setExpiredRef(null);
       setSelected((selected) => {
         if (!selected || selected.row.ref !== previousRow?.ref || !selectedKey) return null;
         return response.selected_session ? { scope, row: response.selected_session } : null;
@@ -163,7 +219,7 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
       setSnapshot({ scope, sort, pageSize, pages: { [page]: response }, page });
       setListStatus({ key: requestIdentity, failure: null });
     }).catch((error: unknown) => {
-      if (live && currentIdentity.current === requestIdentity) {
+      if (live && currentIdentity.current === requestIdentity && listOpGen.current === opGen) {
         const status = (error as UsageServiceApiError).status;
         if (status === 401 || status === 403) revokeSnapshot();
         setListStatus({ key: requestIdentity, failure: classify(error) });
@@ -174,9 +230,11 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
   }, [active, serviceBase, managementKey, scope, filterJson, fromMs, toMs, usage.browserTimeZone, searchQuery, sort, pageSize, requestIdentity, revokeSnapshot]);
 
   useEffect(() => {
-    if (!active || !sessionRef) return;
+    if (!active || !sessionRef || sessionExpired) return;
+    if (refreshContext.current.visibleDetail) return;
     const controller = new AbortController();
     let live = true;
+    const entryKey = `${section}:${detailScopeMode}`;
     void trackSwrActivity(
       monitoringAnalyticsApi.getAnalyticsSessionDetail(
         serviceBase,
@@ -194,35 +252,61 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     )
       .then((response) => {
         if (!live || currentDetailScope.current !== detailScope) return;
-        setDetail({ scope: detailScope, section, pages: [response], page: 0 });
+        const nextDetail: Detail = { scope: detailScope, section, pages: [response], page: 0 };
+        setDetailCache((previous) => {
+          if (
+            previous &&
+            previous.scope === scope &&
+            previous.ref === sessionRef &&
+            previous.revision === detailRevision
+          ) {
+            return { ...previous, entries: { ...previous.entries, [entryKey]: nextDetail } };
+          }
+          return {
+            scope,
+            ref: sessionRef,
+            revision: detailRevision,
+            entries: { [entryKey]: nextDetail },
+          };
+        });
         setDetailStatus({ key: detailScope, failure: null });
       })
       .catch((error: unknown) => {
         if (live && currentDetailScope.current === detailScope) {
           const status = (error as UsageServiceApiError).status;
+          const nextFailure = classify(error);
           if (status === 401 || status === 403) {
             const identity = currentIdentity.current;
             revokeSnapshot();
-            if (identity) setListStatus({ key: identity, failure: classify(error) });
+            if (identity) setListStatus({ key: identity, failure: nextFailure });
+          } else if (nextFailure === 'expired') {
+            detailController.current?.abort();
+            setDetailCache(null);
+            setExpiredRef({ scope, ref: sessionRef });
           }
-          setDetailStatus({ key: detailScope, failure: classify(error) });
+          setDetailStatus({ key: detailScope, failure: nextFailure });
         }
       });
     return () => { live = false; controller.abort(); };
-  }, [active, serviceBase, managementKey, detailScope, sessionRef, section, detailScopeMode, revokeSnapshot]);
+  }, [active, sessionExpired, serviceBase, managementKey, scope, detailRevision, detailScope, sessionRef, section, detailScopeMode, revokeSnapshot]);
 
   const movePage = useCallback((next: number) => {
-    if (!current || loading || current.sort !== sort || current.pageSize !== pageSize || next < 0 || Math.abs(next - current.page) !== 1) return;
+    if (!active || !current || loading || current.sort !== sort || current.pageSize !== pageSize || next < 0 || Math.abs(next - current.page) !== 1) return;
     if (current.pages[next]) { setSnapshot({ ...current, page: next }); return; }
     const page = current.pages[current.page];
     const cursor = next < current.page ? page?.previous_cursor : page?.next_cursor;
     if (!cursor) return;
     const controller = new AbortController();
+    listOpGen.current += 1;
+    const opGen = listOpGen.current;
     pageController.current?.abort();
     pageController.current = controller;
     const identity = requestIdentity;
     setListStatus({ key: identity, failure: null, pending: true });
-    const stillCurrent = () => !controller.signal.aborted && currentIdentity.current === identity;
+    const stillCurrent = () =>
+      !controller.signal.aborted &&
+      currentIdentity.current === identity &&
+      listOpGen.current === opGen;
     void trackSwrActivity(monitoringAnalyticsApi.getAnalyticsSessions(serviceBase, managementKey, { cursor, limit: pageSize }, controller.signal))
       .then((response) => {
         if (!stillCurrent()) return;
@@ -235,11 +319,20 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
         if (status === 401 || status === 403) revokeSnapshot();
         setListStatus({ key: identity, failure: classify(error) });
       });
-  }, [serviceBase, managementKey, current, loading, sort, pageSize, requestIdentity, revokeSnapshot]);
+  }, [active, serviceBase, managementKey, current, loading, sort, pageSize, requestIdentity, revokeSnapshot]);
 
   const moveDetailPage = useCallback((next: number) => {
     if (!visibleDetail || !row || visibleDetail.scope.ref !== row.ref || detailLoading || next < 0 || Math.abs(next - visibleDetail.page) !== 1) return;
-    if (visibleDetail.pages[next]) { setDetail({ ...visibleDetail, page: next }); return; }
+    const entryKey = `${section}:${detailScopeMode}`;
+    if (visibleDetail.pages[next]) {
+      const updated: Detail = { ...visibleDetail, page: next };
+      setDetailCache((previous) =>
+        previous && previous.scope === scope && previous.ref === row.ref && previous.revision === detailRevision
+          ? { ...previous, entries: { ...previous.entries, [entryKey]: updated } }
+          : previous
+      );
+      return;
+    }
     const cursor = visibleDetail.pages[visibleDetail.page]?.next_cursor;
     if (!cursor) return;
     const controller = new AbortController();
@@ -265,26 +358,34 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     )
       .then((response) => {
         if (!stillCurrent()) return;
-        setDetail((previous) => previous === visibleDetail ? { ...visibleDetail, pages: [...visibleDetail.pages, response], page: next } : previous);
+        const updated: Detail = { ...visibleDetail, pages: [...visibleDetail.pages, response], page: next };
+        setDetailCache((previous) =>
+          previous && previous.scope === scope && previous.ref === row.ref && previous.revision === detailRevision && previous.entries[entryKey] === visibleDetail
+            ? { ...previous, entries: { ...previous.entries, [entryKey]: updated } }
+            : previous
+        );
         setDetailStatus({ key: detailScope, failure: null });
       })
       .catch((error: unknown) => {
         if (stillCurrent()) {
           const status = (error as UsageServiceApiError).status;
+          const nextFailure = classify(error);
           if (status === 401 || status === 403) {
             const identity = currentIdentity.current;
             revokeSnapshot();
-            if (identity) setListStatus({ key: identity, failure: classify(error) });
+            if (identity) setListStatus({ key: identity, failure: nextFailure });
+          } else if (nextFailure === 'expired') {
+            setDetailCache(null);
+            setExpiredRef({ scope, ref: row.ref });
           }
-          setDetailStatus({ key: detailScope, failure: classify(error) });
+          setDetailStatus({ key: detailScope, failure: nextFailure });
         }
       });
-  }, [serviceBase, managementKey, visibleDetail, row, section, detailScopeMode, detailLoading, detailScope, revokeSnapshot]);
+  }, [serviceBase, managementKey, scope, detailRevision, visibleDetail, row, section, detailScopeMode, detailLoading, detailScope, revokeSnapshot]);
 
   const changeDetailScopeMode = useCallback((next: AnalyticsSessionDetailScopeMode) => {
     if (next === detailScopeMode) return;
     detailController.current?.abort();
-    setDetail(null);
     setDetailStatus(null);
     setDetailScopeMode(next);
   }, [detailScopeMode]);
@@ -299,7 +400,7 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
       setSelected(value ? { scope, row: value } : null);
       setDetailScopeMode('window');
       setSection(hasChildren ? 'tree' : 'requests');
-      setDetail(null);
+      setDetailCache(null);
       setDetailStatus(null);
     },
     retry: () => setRevision((value) => value + 1),

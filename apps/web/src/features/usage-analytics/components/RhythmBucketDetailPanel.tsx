@@ -131,6 +131,13 @@ export function RhythmBucketDetailPanel({
   const panelRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (
+      active instanceof HTMLElement &&
+      active.closest('[data-testid="rhythm-weekday-extended-chart"]')
+    ) {
+      return;
+    }
     panelRef.current?.focus({ preventScroll: true });
   }, [bucket.bucketMs]);
 

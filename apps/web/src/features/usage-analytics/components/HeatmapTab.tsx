@@ -10,9 +10,9 @@ import {
   RhythmWeekdayExtendedChart,
 } from '../charts/RhythmDateGridChart';
 import { RhythmYearGridChart } from '../charts/RhythmYearGridChart';
-import { UsageHeatmapChart } from '../charts/UsageHeatmapChart';
 import { heatmapScaleOptions } from '../model/displayHelpers';
 import {
+  adaptLegacyHeatmapToWeekdayCells,
   buildRhythmYearGrid,
   computeRhythmHighlightsForMetric,
   isLegacyHeatmapMetric,
@@ -27,6 +27,7 @@ import type { UsageHeatmapCellSelection, UsageHeatmapScaleMode } from '../model/
 import {
   MAX_RHYTHM_ACTIVE_SESSIONS_SPAN_MS,
   useRhythmEnhancements,
+  type RhythmEnhancementsCache,
 } from '../hooks/useRhythmEnhancements';
 import type { UseUsageAnalyticsReturn } from '../hooks/useUsageAnalytics';
 import { HeatmapDetailPanel } from './HeatmapDetailPanel';
@@ -50,13 +51,29 @@ const SECONDARY_RHYTHM_METRICS: ReadonlyArray<RhythmExtendedMetricKey> = [
   'activeSessions',
 ];
 
+export interface HeatmapTabProps {
+  usage: UseUsageAnalyticsReturn;
+  pricingUnavailable: boolean;
+  manualViewMode?: RhythmViewMode | null;
+  onManualViewModeChange?: (mode: RhythmViewMode | null) => void;
+  yearSelection?: RhythmYearSelection;
+  onYearSelectionChange?: (value: RhythmYearSelection) => void;
+  extendedMetricOverride?: RhythmExtendedMetricKey | null;
+  onExtendedMetricOverrideChange?: (metric: RhythmExtendedMetricKey | null) => void;
+  enhancementsCache?: RhythmEnhancementsCache;
+}
+
 export function HeatmapTab({
   usage,
   pricingUnavailable,
-}: {
-  usage: UseUsageAnalyticsReturn;
-  pricingUnavailable: boolean;
-}) {
+  manualViewMode: controlledManualViewMode,
+  onManualViewModeChange,
+  yearSelection: controlledYearSelection,
+  onYearSelectionChange,
+  extendedMetricOverride: controlledExtendedMetricOverride,
+  onExtendedMetricOverrideChange,
+  enhancementsCache,
+}: HeatmapTabProps) {
   const { t, i18n } = useTranslation();
   const [dismissedSparseKey, setDismissedSparseKey] = useState<string | null>(null);
   const lastInspectorTriggerRef = useRef<HTMLElement | null>(null);
@@ -64,11 +81,19 @@ export function HeatmapTab({
   const moreMetricMenuRef = useRef<HTMLDivElement | null>(null);
   const moreMetricTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [moreMetricOpen, setMoreMetricOpen] = useState(false);
-  const [manualViewMode, setManualViewMode] = useState<RhythmViewMode | null>(null);
-  const [extendedMetricOverride, setExtendedMetricOverride] =
+  const [localManualViewMode, setLocalManualViewMode] = useState<RhythmViewMode | null>(null);
+  const [localExtendedMetricOverride, setLocalExtendedMetricOverride] =
     useState<RhythmExtendedMetricKey | null>(null);
+  const manualViewMode =
+    controlledManualViewMode !== undefined ? controlledManualViewMode : localManualViewMode;
+  const setManualViewMode = onManualViewModeChange ?? setLocalManualViewMode;
+  const extendedMetricOverride =
+    controlledExtendedMetricOverride !== undefined
+      ? controlledExtendedMetricOverride
+      : localExtendedMetricOverride;
+  const setExtendedMetricOverride =
+    onExtendedMetricOverrideChange ?? setLocalExtendedMetricOverride;
   const [selectedBucketMs, setSelectedBucketMs] = useState<number | null>(null);
-
   useEffect(() => {
     if (!moreMetricOpen || typeof document === 'undefined') return;
     const onPointerDown = (event: MouseEvent) => {
@@ -94,8 +119,8 @@ export function HeatmapTab({
   const [prevRangeKey, setPrevRangeKey] = useState(rangeKey);
   if (prevRangeKey !== rangeKey) {
     setPrevRangeKey(rangeKey);
-    if (manualViewMode !== null) {
-      setManualViewMode(null);
+    if (controlledManualViewMode === undefined && localManualViewMode !== null) {
+      setLocalManualViewMode(null);
     }
   }
 
@@ -164,9 +189,13 @@ export function HeatmapTab({
     requestedActiveSessions,
     displayTimeZone,
     rhythmWindowBounds,
-    activeGranularity
+    activeGranularity,
+    {
+      cache: enhancementsCache,
+      yearSelection: controlledYearSelection,
+      onYearSelectionChange,
+    }
   );
-
   const yearPricingUnavailable = Boolean(
     enhancements.yearResponse?.pricing?.pricing_unavailable
   );
@@ -386,7 +415,15 @@ export function HeatmapTab({
         }
       }
     },
-    [activeGranularity, activeSessionsSupported, effectivePricingUnavailable, usage, viewMode]
+    [
+      activeGranularity,
+      activeSessionsSupported,
+      effectivePricingUnavailable,
+      setExtendedMetricOverride,
+      setManualViewMode,
+      usage,
+      viewMode,
+    ]
   );
   const heatmapScaleItems = useMemo<ReadonlyArray<SegmentedTabItem<UsageHeatmapScaleMode>>>(
     () =>
@@ -402,12 +439,21 @@ export function HeatmapTab({
     rhythmCubeLoaded &&
     activeGranularity === 'hour' &&
     Boolean(usage.rhythmWeekdayExtended?.some((c) => c.calls > 0));
-  const showLegacyWeekdayChart =
-    viewMode === 'weekdayHour' &&
-    isLegacyHeatmapMetric(effectiveMetric) &&
-    (heatmapFresh
-      ? usage.heatmap.length > 0 || (!rhythmCubeLoading && !rhythmCubeError && !hasCubeWeekdayActive)
-      : Boolean(usage.heatmapLoaded && usage.heatmapDataStale && !usage.error && !hasCubeWeekdayActive));
+  const legacyWeekdayCells = useMemo(() => {
+    if (!usage.heatmapLoaded || usage.error) return [];
+    return adaptLegacyHeatmapToWeekdayCells(usage.heatmap, {
+      rangeContext: usage.heatmapRangeContext,
+      firstStoredMs: usage.heatmapFirstStoredMs,
+      pricingUnavailable,
+    });
+  }, [
+    pricingUnavailable,
+    usage.error,
+    usage.heatmap,
+    usage.heatmapFirstStoredMs,
+    usage.heatmapLoaded,
+    usage.heatmapRangeContext,
+  ]);
   const activeSessionCounts =
     effectiveMetric === 'activeSessions' ? enhancements.sessionCounts : null;
   const activeSessionCoverage =
@@ -482,6 +528,23 @@ export function HeatmapTab({
       usage.rhythmWeekdayExtended,
     ]
   );
+  const effectiveWeekdayCells = useMemo(() => {
+    if (activeGranularity === 'hour' && mergedWeekdayExtended.length > 0) {
+      if (hasCubeWeekdayActive || legacyWeekdayCells.length === 0) {
+        return mergedWeekdayExtended;
+      }
+    }
+    if (legacyWeekdayCells.length > 0 && isLegacyHeatmapMetric(effectiveMetric)) {
+      return legacyWeekdayCells;
+    }
+    return mergedWeekdayExtended;
+  }, [
+    activeGranularity,
+    effectiveMetric,
+    hasCubeWeekdayActive,
+    legacyWeekdayCells,
+    mergedWeekdayExtended,
+  ]);
   const selectedBucket = useMemo(
     () =>
       selectedBucketMs !== null
@@ -591,18 +654,6 @@ export function HeatmapTab({
                 size="sm"
                 responsiveFullWidth={false}
               />
-              {showLegacyWeekdayChart ? (
-                <SegmentedTabs<UsageHeatmapScaleMode>
-                  ariaLabel={t('usage_analytics.heatmap_scale_aria')}
-                  items={heatmapScaleItems}
-                  activeTab={usage.heatmapScaleMode}
-                  onChange={(mode) => usage.setHeatmapScaleMode(mode)}
-                  variant="joined"
-                  roleMode="group"
-                  size="sm"
-                  responsiveFullWidth={false}
-                />
-              ) : null}
             </div>
           </div>
 
@@ -676,23 +727,43 @@ export function HeatmapTab({
                   </div>
                 ) : null}
               </div>
+              {viewMode === 'weekdayHour' ? (
+                <>
+                  <span className={styles.rhythmBarDivider} aria-hidden="true" />
+                  <div className={styles.rhythmYearSelector} data-testid="rhythm-scale-selector">
+                    <SegmentedTabs<UsageHeatmapScaleMode>
+                      ariaLabel={t('usage_analytics.heatmap_scale_aria')}
+                      items={heatmapScaleItems}
+                      activeTab={usage.heatmapScaleMode}
+                      onChange={(mode) => usage.setHeatmapScaleMode(mode)}
+                      variant="joined"
+                      roleMode="group"
+                      size="sm"
+                      responsiveFullWidth={false}
+                    />
+                  </div>
+                </>
+              ) : null}
               {viewMode === 'year' ? (
-                <div className={styles.rhythmYearSelector} data-testid="rhythm-year-selector">
-                  <SegmentedTabs<string>
-                    ariaLabel={t('usage_analytics.rhythm_year_selector_aria')}
-                    items={yearSelectorItems}
-                    activeTab={String(enhancements.yearSelection)}
-                    onChange={(next) => {
-                      const parsed: RhythmYearSelection =
-                        next === 'rolling365' ? 'rolling365' : Number(next);
-                      enhancements.setYearSelection(parsed);
-                    }}
-                    variant="joined"
-                    roleMode="group"
-                    size="sm"
-                    responsiveFullWidth={false}
-                  />
-                </div>
+                <>
+                  <span className={styles.rhythmBarDivider} aria-hidden="true" />
+                  <div className={styles.rhythmYearSelector} data-testid="rhythm-year-selector">
+                    <SegmentedTabs<string>
+                      ariaLabel={t('usage_analytics.rhythm_year_selector_aria')}
+                      items={yearSelectorItems}
+                      activeTab={String(enhancements.yearSelection)}
+                      onChange={(next) => {
+                        const parsed: RhythmYearSelection =
+                          next === 'rolling365' ? 'rolling365' : Number(next);
+                        enhancements.setYearSelection(parsed);
+                      }}
+                      variant="joined"
+                      roleMode="group"
+                      size="sm"
+                      responsiveFullWidth={false}
+                    />
+                  </div>
+                </>
               ) : null}
             </div>
             <div
@@ -974,24 +1045,7 @@ export function HeatmapTab({
                 onSelectBucketMs={handleSelectBucketMs}
               />
             ) : null
-          ) : showLegacyWeekdayChart ? (
-            <UsageHeatmapChart
-              firstStoredMs={usage.heatmapFirstStoredMs}
-              metric={usage.heatmapMetric}
-              points={usage.heatmap}
-              rangeContext={usage.heatmapRangeContext}
-              scaleMode={usage.heatmapScaleMode}
-              selectedCell={
-                usage.heatmapDataStale
-                  ? null
-                  : usage.selectedHeatmapCell ??
-                    (selectedBucket
-                      ? { weekday: selectedBucket.weekday, hour: selectedBucket.hour }
-                      : null)
-              }
-              onSelect={usage.heatmapDataStale ? () => undefined : handleSelectWeekdayCell}
-            />
-          ) : rhythmCubeError && !rhythmCubeLoaded ? (
+          ) : rhythmCubeError && !rhythmCubeLoaded && effectiveWeekdayCells.length === 0 ? (
             <div className={styles.chartEmptyInline} data-testid="rhythm-cube-error">
               <span>{t('usage_analytics.error_title')}</span>
               <span>{rhythmCubeError}</span>
@@ -999,29 +1053,57 @@ export function HeatmapTab({
                 {t('common.retry')}
               </Button>
             </div>
-          ) : rhythmCubeLoading && !rhythmCubeLoaded ? (
+          ) : (rhythmCubeLoading && !rhythmCubeLoaded && effectiveWeekdayCells.length === 0) ||
+            (effectiveWeekdayCells.length === 0 && usage.loading && !usage.heatmapLoaded) ? (
             <ChartCardSkeleton
               variant="matrix"
-              height={320}
+              height={344}
               label={t('common.loading')}
               testId="rhythm-weekday-skeleton"
             />
           ) : (
             <RhythmWeekdayExtendedChart
-              cells={mergedWeekdayExtended}
+              cells={effectiveWeekdayCells}
               metric={effectiveMetric}
+              scaleMode={usage.heatmapScaleMode}
               pricingUnavailable={pricingUnavailable}
               selectedCell={
-                usage.selectedHeatmapCell ??
-                (selectedBucket
-                  ? { weekday: selectedBucket.weekday, hour: selectedBucket.hour }
-                  : null)
+                usage.heatmapDataStale && !hasCubeWeekdayActive
+                  ? null
+                  : usage.selectedHeatmapCell ??
+                    (selectedBucket
+                      ? { weekday: selectedBucket.weekday, hour: selectedBucket.hour }
+                      : null)
               }
-              onSelect={handleSelectWeekdayCell}
+              onSelect={
+                usage.heatmapDataStale && !hasCubeWeekdayActive
+                  ? () => undefined
+                  : handleSelectWeekdayCell
+              }
             />
           )}
 
-          {viewMode === 'year' ? null : rhythmCubeError && !rhythmCubeLoaded ? (
+          {viewMode === 'year' ? (
+            enhancements.yearLoading && !yearGrid ? (
+              <div className={styles.rhythmEmbeddedSection}>
+                <ChartCardSkeleton
+                  variant="chart"
+                  height={200}
+                  label={t('common.loading')}
+                  testId="rhythm-coaxial-skeleton"
+                />
+              </div>
+            ) : yearGrid && coaxialBuckets.length > 0 ? (
+              <RhythmCoaxialChart
+                embedded
+                buckets={coaxialBuckets}
+                tokenScope={usage.anatomyScope}
+                pricingUnavailable={effectivePricingUnavailable}
+                selectedBucketMs={selectedBucketMs}
+                onSelectBucketMs={handleSelectBucketMs}
+              />
+            ) : null
+          ) : rhythmCubeError && !rhythmCubeLoaded ? (
             <div className={styles.rhythmEmbeddedSection} data-testid="rhythm-coaxial-error">
               <div className={styles.chartEmptyInline}>
                 <span>{t('usage_analytics.rhythm_coaxial_title')}</span>

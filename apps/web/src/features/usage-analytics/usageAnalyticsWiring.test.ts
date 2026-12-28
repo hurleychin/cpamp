@@ -14,7 +14,8 @@ import costEfficiencyScatterChartSource from './charts/CostEfficiencyScatterChar
 import cubeTrendChartSource from './charts/CubeTrendChart.tsx?raw';
 import performanceChartSource from './charts/PerformanceChart.tsx?raw';
 import sankeyFlowChartSource from './charts/SankeyFlowChart.tsx?raw';
-import usageHeatmapChartSource from './charts/UsageHeatmapChart.tsx?raw';
+import rhythmDateGridChartSource from './charts/RhythmDateGridChart.tsx?raw';
+import rhythmYearGridChartSource from './charts/RhythmYearGridChart.tsx?raw';
 import toolbarSource from './components/AnalyticsFilterToolbar.tsx?raw';
 import efficiencyTabSource from './components/EfficiencyTab.tsx?raw';
 import entityBreakdownWorkbenchSource from './components/EntityBreakdownWorkbench.tsx?raw';
@@ -145,7 +146,8 @@ describe('usage analytics app wiring', () => {
     expect(cubeTrendChartSource).toContain('escapeHtml(');
     expect(performanceChartSource).toContain('escapeHtml(');
     expect(stabilityLanesPanelSource).toContain('escapeHtml(');
-    expect(usageHeatmapChartSource).toContain('escapeHtml(');
+    expect(rhythmDateGridChartSource).toContain('escapeHtml(');
+    expect(rhythmYearGridChartSource).toContain('escapeHtml(');
     expect(costAttributionWaterfallSource).toContain('escapeHtml(');
     expect(costEfficiencyScatterChartSource).toContain('escapeHtml(');
   });

@@ -97,9 +97,10 @@ export function RhythmCoaxialChart({
 
   const option = useMemo<CoaxialOption>(() => {
     const labels = buckets.map((b) => b.label);
+    const isDense = buckets.length > 180;
 
     return {
-      animationDuration: 220,
+      animationDuration: 140,
       backgroundColor: 'transparent',
       axisPointer: {
         link: [{ xAxisIndex: 'all' }],
@@ -230,7 +231,7 @@ export function RhythmCoaxialChart({
               value: val,
               itemStyle: {
                 color: barColor,
-                borderRadius: [4, 4, 0, 0],
+                borderRadius: isDense ? [2, 2, 0, 0] : [4, 4, 0, 0],
                 opacity: selectedBucketMs !== null && !isSelected ? 0.36 : 0.9,
                 ...(isSelected
                   ? { borderColor: chartTheme.axisColors.requests, borderWidth: 1.5 }
@@ -252,15 +253,19 @@ export function RhythmCoaxialChart({
             return {
               value: 1,
               itemStyle: {
-                color: isUnknown ? 'transparent' : appendHexAlpha(color, 'E6'),
+                color: isUnknown
+                  ? isDense
+                    ? appendHexAlpha(chartTheme.surface.axisLine, '40')
+                    : 'transparent'
+                  : appendHexAlpha(color, 'E6'),
                 borderColor: isSelected
                   ? chartTheme.axisColors.requests
                   : isUnknown
                     ? chartTheme.surface.axisLine
                     : color,
-                borderWidth: isSelected ? 1.5 : 1,
+                borderWidth: isSelected ? 1.5 : isDense ? 0 : 1,
                 borderType: isUnknown ? ('dashed' as const) : ('solid' as const),
-                borderRadius: 3,
+                borderRadius: isDense ? 1 : 3,
               },
             };
           }),

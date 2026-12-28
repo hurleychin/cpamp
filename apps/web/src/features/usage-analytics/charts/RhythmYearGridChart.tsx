@@ -214,7 +214,7 @@ export function RhythmYearGridChart({
       : chartTheme.heatmapColors;
 
     return {
-      animationDuration: 200,
+      animationDuration: 0,
       backgroundColor: 'transparent',
       grid: {
         top: 24,

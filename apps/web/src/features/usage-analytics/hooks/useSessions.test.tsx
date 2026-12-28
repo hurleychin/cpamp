@@ -192,24 +192,112 @@ describe('useSessions', () => {
     expect(current.loading).toBe(false);
   });
 
-  it('omits scope_mode on default window detail requests and clears cached detail pages on scope switch', async () => {
+  it('omits scope_mode on default window detail requests, caches per-scope detail, and keeps pagination isolated', async () => {
     mocks.list.mockResolvedValueOnce(response);
     mocks.detail
       .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: 'p2' })
-      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'full_retention', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null })
-      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null });
+      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null })
+      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'full_retention', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null });
     await act(async () => { renderer = create(<Harness value={usage} />); });
     await act(async () => current.select(row));
     expect(mocks.detail).toHaveBeenCalledTimes(1);
     expect(mocks.detail.mock.calls[0][2]).not.toHaveProperty('scope_mode');
+    await act(async () => current.moveDetailPage(1));
+    expect(current.detail?.page).toBe(1);
 
     await act(async () => current.setDetailScopeMode('full_retention'));
-    expect(mocks.detail).toHaveBeenCalledTimes(2);
-    expect(mocks.detail.mock.calls[1][2]).toMatchObject({ scope_mode: 'full_retention' });
+    expect(mocks.detail).toHaveBeenCalledTimes(3);
+    expect(mocks.detail.mock.calls[2][2]).toMatchObject({ scope_mode: 'full_retention' });
+    expect(current.detail?.page).toBe(0);
 
+    // Returning to window hits the per-scope detail cache without re-fetching or flashing.
     await act(async () => current.setDetailScopeMode('window'));
     expect(mocks.detail).toHaveBeenCalledTimes(3);
-    expect(mocks.detail.mock.calls[2][2]).not.toHaveProperty('scope_mode');
-    expect(current.detail?.page).toBe(0);
+    expect(current.detail?.page).toBe(1);
+    expect(current.detailLoading).toBe(false);
+  });
+
+  it('retains list snapshot across tab switches without clearing or refetching the same scope', async () => {
+    mocks.list.mockResolvedValue(response);
+    await act(async () => { renderer = create(<Harness value={usage} />); });
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+    expect(current.snapshot?.pages[0].rows[0].label).toBe('masked');
+
+    await act(async () => { renderer!.update(<Harness value={{ ...usage, activeTab: 'rhythm' }} />); });
+    await act(async () => { renderer!.update(<Harness value={{ ...usage, activeTab: 'sessions' }} />); });
+    expect(current.snapshot?.pages[0].rows[0].label).toBe('masked');
+    expect(current.loading).toBe(false);
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('revokes cached snapshot on temporary fetch permission loss (sessionsCanFetch true -> false -> true)', async () => {
+    mocks.list.mockResolvedValue(response);
+    await act(async () => { renderer = create(<Harness value={usage} />); });
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+    expect(current.snapshot?.pages[0].rows[0].label).toBe('masked');
+
+    await act(async () => { renderer!.update(<Harness value={{ ...usage, sessionsCanFetch: false }} />); });
+    expect(current.snapshot).toBeNull();
+
+    await act(async () => { renderer!.update(<Harness value={{ ...usage, sessionsCanFetch: true }} />); });
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts in-flight list pagination when deactivating the tab so stale pages cannot settle reactivation', async () => {
+    const page1 = { ...response, next_cursor: 'p2' };
+    let resolvePage2: ((val: typeof response) => void) | null = null;
+    let page2Signal: AbortSignal | undefined;
+    mocks.list
+      .mockResolvedValueOnce(page1)
+      .mockImplementationOnce((_base, _key, _body, signal) => {
+        page2Signal = signal;
+        return new Promise((resolve) => { resolvePage2 = resolve; });
+      });
+    await act(async () => { renderer = create(<Harness value={usage} />); });
+    await act(async () => { current.movePage(1); });
+    expect(current.loading).toBe(true);
+
+    // Deactivate tab mid-pagination -> aborts pagination request and clears pending state cleanly.
+    await act(async () => { renderer!.update(<Harness value={{ ...usage, activeTab: 'rhythm' }} />); });
+    expect(page2Signal?.aborted).toBe(true);
+
+    // Reactivate tab -> page 1 remains intact without spurious refetch and late page 2 resolution is ignored.
+    await act(async () => { renderer!.update(<Harness value={{ ...usage, activeTab: 'sessions' }} />); });
+    expect(current.loading).toBe(false);
+    expect(current.snapshot?.page).toBe(0);
+    await act(async () => { resolvePage2?.({ ...response, rows: [] }); });
+    expect(current.snapshot?.page).toBe(0);
+  });
+
+  it('invalidates cached detail scopes on 409 session_snapshot_expired until retry refreshes the list', async () => {
+    const expiredErr = Object.assign(new Error('expired'), { status: 409, code: 'session_snapshot_expired' });
+    const freshRow = { ...row, ref: 'opaque-fresh' };
+    mocks.list
+      .mockResolvedValueOnce(response)
+      .mockResolvedValueOnce({ ...response, rows: [freshRow], selected_session: freshRow });
+    mocks.detail
+      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null })
+      .mockRejectedValueOnce(expiredErr)
+      .mockResolvedValueOnce({ session: freshRow, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null });
+    await act(async () => { renderer = create(<Harness value={usage} />); });
+    await act(async () => current.select(row));
+    expect(current.detail?.pages[0].scope_mode).toBe('window');
+
+    // Switching to full_retention triggers 409 expired -> clears cached window entry too.
+    await act(async () => current.setDetailScopeMode('full_retention'));
+    expect(current.detailFailure).toBe('expired');
+    expect(current.detail).toBeNull();
+
+    // Switching back to window must NOT serve stale cached detail or clear expired state.
+    await act(async () => current.setDetailScopeMode('window'));
+    expect(current.detailFailure).toBe('expired');
+    expect(current.detail).toBeNull();
+    expect(mocks.detail).toHaveBeenCalledTimes(2);
+
+    // Retrying refreshes the list snapshot and recovers cleanly with the new ref.
+    await act(async () => current.retryDetail());
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(current.detailFailure).toBeNull();
+    expect(current.detail?.pages[0].session.ref).toBe('opaque-fresh');
   });
 });

@@ -1,9 +1,6 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  MetricSummaryCard,
-  type MetricSummaryCardAccent,
-} from '@/components/common/MetricSummaryCard';
+import type { MetricSummaryCardAccent } from '@/components/common/MetricSummaryCard';
 import { UNAVAILABLE_COST_DISPLAY, formatCompactNumber } from '@/utils/usage';
 import { formatUsageUsd } from '../model/cubePivot';
 import { weekdayLabelKeys } from '../model/displayHelpers';
@@ -300,7 +297,7 @@ export function RhythmSummaryStrip({
         {tiles.map((tile) => (
           <div
             key={tile.key}
-            className={[styles.metricTileWrap, styles.rhythmSummaryTile].join(' ')}
+            className={styles.metricTileWrap}
             data-accent={tile.accent}
           >
             <button
@@ -312,19 +309,19 @@ export function RhythmSummaryStrip({
               onClick={tile.onClick}
             />
             <div className={styles.headlineTopGroup}>
-              <MetricSummaryCard
-                className={styles.headlineCard}
-                density="compact"
-                accent={tile.accent}
-                label={tile.label}
-                value={tile.value}
-                headerAccessory={
-                  tile.headerRight ? (
-                    <span className={styles.headlineStatLabel}>{tile.headerRight}</span>
-                  ) : undefined
-                }
-                meta=""
-              />
+              <div className={styles.headlineHeaderRow}>
+                <span className={styles.headlineLabel} data-metric-summary-label>
+                  {tile.label}
+                </span>
+                {tile.headerRight ? (
+                  <span className={styles.headlineHeaderMeta}>{tile.headerRight}</span>
+                ) : null}
+              </div>
+              <div className={styles.headlineValueRow}>
+                <strong className={styles.headlineValue} data-metric-summary-value>
+                  {tile.value}
+                </strong>
+              </div>
             </div>
             <div className={styles.headlineFooterRow}>
               <span className={styles.headlineFooterLeft}>{tile.footerLeft}</span>

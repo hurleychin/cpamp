@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ComposeOption } from 'echarts/core';
 import type { HeatmapSeriesOption } from 'echarts/charts';
@@ -30,6 +30,7 @@ import {
   type RhythmExtendedMetricKey,
   type RhythmWeekdayHourCell,
 } from '../model/rhythmModel';
+import type { UsageHeatmapScaleMode } from '../model/types';
 import {
   escapeHtml,
   getTooltipOption,
@@ -241,7 +242,7 @@ export function RhythmDateGridChart({
         : chartTheme.heatmapColors;
 
     return {
-      animationDuration: 220,
+      animationDuration: 0,
       backgroundColor: 'transparent',
       grid: {
         top: 14,
@@ -335,17 +336,18 @@ export function RhythmDateGridChart({
       xAxis: {
         type: 'category',
         data: xCategories,
-        axisLine: { lineStyle: { color: chartTheme.surface.axisLine } },
+        axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: { color: chartTheme.surface.axisLabel, fontSize: 10 },
         splitArea: { show: false },
       },
       yAxis: {
         type: 'category',
+        inverse: isDaily,
         data: yCategories,
-        axisLine: { lineStyle: { color: chartTheme.surface.axisLine } },
+        axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: chartTheme.surface.axisLabel, fontSize: 11, fontWeight: 600 },
+        axisLabel: { color: chartTheme.surface.axisLabel, fontSize: 11, fontWeight: 500 },
         splitArea: { show: false },
       },
       series: [
@@ -424,6 +426,7 @@ export function RhythmDateGridChart({
 export interface RhythmWeekdayExtendedChartProps {
   cells: ReadonlyArray<RhythmWeekdayHourCell>;
   metric: RhythmExtendedMetricKey;
+  scaleMode?: UsageHeatmapScaleMode;
   pricingUnavailable: boolean;
   selectedCell: { weekday: number; hour: number } | null;
   onSelect: (cell: { weekday: number; hour: number } | null) => void;
@@ -432,6 +435,7 @@ export interface RhythmWeekdayExtendedChartProps {
 export function RhythmWeekdayExtendedChart({
   cells,
   metric,
+  scaleMode = 'absolute',
   pricingUnavailable,
   selectedCell,
   onSelect,
@@ -446,14 +450,46 @@ export function RhythmWeekdayExtendedChart({
     []
   );
 
-  const maxVal = useMemo(() => {
-    let max = 0;
-    for (const c of cells) {
+  const statusLabelOf = useMemo(
+    () => (status: RhythmCellStatus) => {
+      if (status === 'all_failed') return t('usage_analytics.rhythm_state_all_failed');
+      if (status === 'future') return t('usage_analytics.rhythm_state_future');
+      if (status === 'before_storage') return t('usage_analytics.heatmap_before_first_stored');
+      if (status === 'idle') return t('usage_analytics.heatmap_zero_traffic');
+      return t('usage_analytics.rhythm_state_active');
+    },
+    [t]
+  );
+
+  const { visualValues, maxVisualVal } = useMemo(() => {
+    const rawVals = cells.map((c) => {
       const v = getRhythmMetricValue(c, metric);
-      if (v !== null && Number.isFinite(v) && v > max) max = v;
+      return v !== null && Number.isFinite(v) && v >= 0 ? v : null;
+    });
+    if (scaleMode === 'absolute') {
+      let max = 0;
+      for (const v of rawVals) {
+        if (v !== null && v > max) max = v;
+      }
+      return { visualValues: rawVals, maxVisualVal: max > 0 ? max : 1 };
     }
-    return max > 0 ? max : 1;
-  }, [cells, metric]);
+    const groupMax = new Map<string, number>();
+    cells.forEach((c, idx) => {
+      const v = rawVals[idx];
+      if (v === null) return;
+      const key = scaleMode === 'byWeekday' ? `w-${c.weekday}` : `h-${c.hour}`;
+      groupMax.set(key, Math.max(groupMax.get(key) ?? 0, v));
+    });
+    const normalized = cells.map((c, idx) => {
+      const v = rawVals[idx];
+      if (v === null) return null;
+      const key = scaleMode === 'byWeekday' ? `w-${c.weekday}` : `h-${c.hour}`;
+      const denom = groupMax.get(key) ?? 0;
+      if (denom <= 0) return 0;
+      return Math.max(0, Math.min(1, v / denom));
+    });
+    return { visualValues: normalized, maxVisualVal: 1 };
+  }, [cells, metric, scaleMode]);
 
   const option = useMemo<HeatmapOption>(() => {
     const { selectedItemStyle, emphasisItemStyle } = getHeatmapInteractionStyles(
@@ -462,27 +498,20 @@ export function RhythmWeekdayExtendedChart({
       palette
     );
     const rawData = cells.map((c, idx) => {
-      const val = getRhythmMetricValue(c, metric);
+      const visualVal = visualValues[idx];
       const isSelected = selectedCell?.weekday === c.weekday && selectedCell?.hour === c.hour;
-      const base = [c.hour, c.weekday, val ?? 0, idx];
+      const base = [c.hour, c.weekday, visualVal ?? 0, idx];
       if (isSelected) {
         return {
           selected: true,
           datum: {
             value: base,
-            itemStyle: selectedItemStyle,
-          },
-        };
-      }
-      if (c.status === 'all_failed') {
-        return {
-          selected: false,
-          datum: {
-            value: base,
             itemStyle: {
-              color: appendHexAlpha(palette.red, 'C8'),
-              borderColor: palette.red,
-              borderWidth: 1.5,
+              ...selectedItemStyle,
+              ...(c.calls === 0 ? { color: chartTheme.surface.barBackground } : {}),
+              ...(c.status === 'before_storage' || c.status === 'future'
+                ? { borderType: 'dashed' as const }
+                : {}),
             },
           },
         };
@@ -501,7 +530,7 @@ export function RhythmWeekdayExtendedChart({
           },
         };
       }
-      if (c.status === 'idle' || val === null) {
+      if (c.status === 'idle' || visualVal === null) {
         return {
           selected: false,
           datum: {
@@ -510,6 +539,19 @@ export function RhythmWeekdayExtendedChart({
               color: chartTheme.surface.barBackground,
               borderColor: chartTheme.surface.heatmapCellBorder,
               opacity: 0.72,
+            },
+          },
+        };
+      }
+      if (c.status === 'all_failed') {
+        return {
+          selected: false,
+          datum: {
+            value: base,
+            itemStyle: {
+              color: appendHexAlpha(palette.red, 'C8'),
+              borderColor: palette.red,
+              borderWidth: 1.5,
             },
           },
         };
@@ -527,10 +569,19 @@ export function RhythmWeekdayExtendedChart({
         ? [chartTheme.surface.barBackground, palette.amber, palette.red]
         : chartTheme.heatmapColors;
 
+    const maxLegendText =
+      scaleMode === 'absolute'
+        ? formatRhythmMetricValue(metric, maxVisualVal, pricingUnavailable)
+        : '100%';
+    const minLegendText =
+      scaleMode === 'absolute'
+        ? formatRhythmMetricValue(metric, 0, pricingUnavailable)
+        : '0%';
+
     return {
-      animationDuration: 220,
+      animationDuration: 0,
       backgroundColor: 'transparent',
-      grid: { bottom: 52, containLabel: true, left: 8, right: 14, top: 14 },
+      grid: { bottom: 48, containLabel: true, left: 8, right: 12, top: 14 },
       tooltip: {
         appendToBody: true,
         ...getTooltipOption(chartTheme),
@@ -541,7 +592,13 @@ export function RhythmWeekdayExtendedChart({
           const c = idx >= 0 ? cells[idx] : undefined;
           if (!c) return '';
           const title = `${weekdays[c.weekday] ?? ''} ${hours[c.hour] ?? ''}`;
+          const normVal = visualValues[idx];
           const rows = [
+            tooltipRowHtml(
+              chartTheme,
+              escapeHtml(t('usage_analytics.heatmap_cell_status_label')),
+              escapeHtml(statusLabelOf(c.status))
+            ),
             tooltipRowHtml(
               chartTheme,
               escapeHtml(t(`usage_analytics.rhythm_metric_${metric}`)),
@@ -549,6 +606,15 @@ export function RhythmWeekdayExtendedChart({
                 formatRhythmMetricValue(metric, getRhythmMetricValue(c, metric), pricingUnavailable)
               )
             ),
+            ...(scaleMode !== 'absolute' && normVal !== null && Number.isFinite(normVal)
+              ? [
+                  tooltipRowHtml(
+                    chartTheme,
+                    escapeHtml(t('usage_analytics.heatmap_color_value')),
+                    escapeHtml(`${Math.round(normVal * 100)}%`)
+                  ),
+                ]
+              : []),
             tooltipRowHtml(
               chartTheme,
               escapeHtml(t('usage_analytics.metric_request_count')),
@@ -558,6 +624,15 @@ export function RhythmWeekdayExtendedChart({
               chartTheme,
               escapeHtml(t('usage_analytics.metric_total_tokens')),
               escapeHtml(formatCompactNumber(c.totalTokens))
+            ),
+            tooltipRowHtml(
+              chartTheme,
+              escapeHtml(t('usage_analytics.metric_estimated_cost')),
+              escapeHtml(
+                pricingUnavailable || c.costUsd === null
+                  ? UNAVAILABLE_COST_DISPLAY
+                  : formatUsageUsd(c.costUsd)
+              )
             ),
             tooltipRowHtml(
               chartTheme,
@@ -580,35 +655,34 @@ export function RhythmWeekdayExtendedChart({
         },
       },
       visualMap: {
-        bottom: 4,
+        type: 'continuous',
+        bottom: 2,
         dimension: 2,
         inRange: { color: ramp },
         itemHeight: 112,
         itemWidth: 10,
         left: 'center',
-        max: maxVal,
+        max: maxVisualVal,
         min: 0,
         orient: 'horizontal',
-        text: [
-          formatRhythmMetricValue(metric, maxVal, pricingUnavailable),
-          formatRhythmMetricValue(metric, 0, pricingUnavailable),
-        ],
+        text: [maxLegendText, minLegendText],
         textStyle: { color: chartTheme.surface.axisLabel, fontSize: 11 },
       },
       xAxis: {
         type: 'category',
         data: hours,
-        axisLine: { lineStyle: { color: chartTheme.surface.axisLine } },
+        axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: { color: chartTheme.surface.axisLabel, fontSize: 10 },
         splitArea: { show: false },
       },
       yAxis: {
         type: 'category',
+        inverse: true,
         data: weekdays,
-        axisLine: { lineStyle: { color: chartTheme.surface.axisLine } },
+        axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: chartTheme.surface.axisLabel, fontSize: 11, fontWeight: 600 },
+        axisLabel: { color: chartTheme.surface.axisLabel, fontSize: 11, fontWeight: 500 },
         splitArea: { show: false },
       },
       series: [
@@ -630,15 +704,24 @@ export function RhythmWeekdayExtendedChart({
     cells,
     chartTheme,
     hours,
-    maxVal,
+    maxVisualVal,
     metric,
     palette,
     pricingUnavailable,
     resolvedTheme,
+    scaleMode,
     selectedCell,
+    statusLabelOf,
     t,
+    visualValues,
     weekdays,
   ]);
+
+  const cellMap = useMemo(() => {
+    const map = new Map<string, RhythmWeekdayHourCell>();
+    for (const c of cells) map.set(`${c.weekday}-${c.hour}`, c);
+    return map;
+  }, [cells]);
 
   if (cells.length === 0) {
     return (
@@ -650,8 +733,92 @@ export function RhythmWeekdayExtendedChart({
     );
   }
 
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      if (selectedCell) {
+        event.preventDefault();
+        onSelect(null);
+      }
+      return;
+    }
+    if (
+      event.key !== 'ArrowRight' &&
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End' &&
+      event.key !== 'Enter' &&
+      event.key !== ' '
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (!selectedCell) {
+      const first = cells.find((c) => c.calls > 0) ?? cells[0];
+      if (first) onSelect({ weekday: first.weekday, hour: first.hour });
+      return;
+    }
+    let nextWeekday = selectedCell.weekday;
+    let nextHour = selectedCell.hour;
+    if (event.key === 'ArrowRight') nextHour = (nextHour + 1) % 24;
+    else if (event.key === 'ArrowLeft') nextHour = (nextHour + 23) % 24;
+    else if (event.key === 'ArrowDown') nextWeekday = (nextWeekday + 1) % 7;
+    else if (event.key === 'ArrowUp') nextWeekday = (nextWeekday + 6) % 7;
+    else if (event.key === 'Home') nextHour = 0;
+    else if (event.key === 'End') nextHour = 23;
+    else if (event.key === 'Enter' || event.key === ' ') {
+      onSelect({ weekday: selectedCell.weekday, hour: selectedCell.hour });
+      return;
+    }
+    const direct = cellMap.get(`${nextWeekday}-${nextHour}`);
+    if (direct) {
+      onSelect({ weekday: direct.weekday, hour: direct.hour });
+      return;
+    }
+    const ordered = cells;
+    const curIdx = ordered.findIndex(
+      (c) => c.weekday === selectedCell.weekday && c.hour === selectedCell.hour
+    );
+    if (curIdx >= 0 && ordered.length > 0) {
+      const delta = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
+      const target = ordered[(curIdx + delta + ordered.length) % ordered.length];
+      if (target) onSelect({ weekday: target.weekday, hour: target.hour });
+    }
+  };
+
+  const selectedCellObj = selectedCell
+    ? cellMap.get(`${selectedCell.weekday}-${selectedCell.hour}`) ?? null
+    : null;
+  const selectedSlotAnnouncement = selectedCellObj
+    ? `${weekdays[selectedCellObj.weekday] ?? ''} ${hours[selectedCellObj.hour] ?? ''}: ${formatRhythmMetricValue(
+        metric,
+        getRhythmMetricValue(selectedCellObj, metric),
+        pricingUnavailable
+      )}`
+    : '';
+
   return (
-    <div className={styles.heatmapChartFrame} data-testid="rhythm-weekday-extended-chart">
+    <div
+      className={styles.heatmapChartFrame}
+      data-testid="rhythm-weekday-extended-chart"
+      role="region"
+      tabIndex={0}
+      aria-label={
+        selectedSlotAnnouncement
+          ? `${t('usage_analytics.heatmap_title')} — ${selectedSlotAnnouncement}`
+          : t('usage_analytics.heatmap_title')
+      }
+      onKeyDown={handleKeyDown}
+    >
+      <span
+        className={styles.srOnly}
+        role="status"
+        aria-live="polite"
+        data-testid="rhythm-weekday-selection-live"
+      >
+        {selectedSlotAnnouncement}
+      </span>
       <EChartsView
         option={option}
         className={styles.echartsCanvas}

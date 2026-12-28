@@ -288,6 +288,18 @@ export function useUsageAnalytics(
   const [activeTabState, setActiveTabState] = useState<UsageAnalyticsTab>(
     () => initialUiState.activeTab
   );
+  const [rhythmActivated, setRhythmActivated] = useState(
+    () => initialUiState.activeTab === 'rhythm'
+  );
+  const [sessionsActivated, setSessionsActivated] = useState(
+    () => initialUiState.activeTab === 'sessions'
+  );
+  if (activeTabState === 'rhythm' && !rhythmActivated) {
+    setRhythmActivated(true);
+  }
+  if (activeTabState === 'sessions' && !sessionsActivated) {
+    setSessionsActivated(true);
+  }
   const [focusHint, setFocusHint] = useState<UsageInsightsFocusHint>(
     () => initialUiState.focusHint ?? null
   );
@@ -914,8 +926,8 @@ export function useUsageAnalytics(
     [debouncedSearchQuery, heatmapFilters, presentationRangeScopeKey, resolvedGranularity]
   );
   const sessionSelectorsQuery = useMonitoringAnalytics({
-    fromMs: canFetchAnalytics && activeTabState === 'sessions' ? bounds?.fromMs : undefined,
-    toMs: canFetchAnalytics && activeTabState === 'sessions' ? bounds?.toMs : undefined,
+    fromMs: canFetchAnalytics && sessionsActivated ? bounds?.fromMs : undefined,
+    toMs: canFetchAnalytics && sessionsActivated ? bounds?.toMs : undefined,
     nowMs: clockNowMs,
     dataScopeKey: `sessions-selectors:${heatmapDataScopeKey}`,
     filters: heatmapFilters,
@@ -923,11 +935,12 @@ export function useUsageAnalytics(
     throttleMs: 0,
     allowWhenDisabled: true,
     paused: routePaused || activeTabState !== 'sessions',
+    keepPreviousData: true,
     securityScopeKey: analyticsSecurityScopeKey,
   });
   const heatmapQuery = useMonitoringAnalytics({
-    fromMs: canFetchAnalytics && activeTabState === 'rhythm' ? bounds?.fromMs : undefined,
-    toMs: canFetchAnalytics && activeTabState === 'rhythm' ? bounds?.toMs : undefined,
+    fromMs: canFetchAnalytics && rhythmActivated ? bounds?.fromMs : undefined,
+    toMs: canFetchAnalytics && rhythmActivated ? bounds?.toMs : undefined,
     nowMs: clockNowMs,
     dataScopeKey: heatmapDataScopeKey,
     searchQuery: debouncedSearchQuery,
@@ -964,9 +977,9 @@ export function useUsageAnalytics(
   );
   const heatmapDateQuery = useMonitoringAnalytics({
     fromMs:
-      canFetchAnalytics && activeTabState === 'rhythm' ? selectedHeatmapDate?.fromMs : undefined,
+      canFetchAnalytics && rhythmActivated ? selectedHeatmapDate?.fromMs : undefined,
     toMs:
-      canFetchAnalytics && activeTabState === 'rhythm' ? selectedHeatmapDate?.toMs : undefined,
+      canFetchAnalytics && rhythmActivated ? selectedHeatmapDate?.toMs : undefined,
     nowMs: clockNowMs,
     dataScopeKey: heatmapDateDataScopeKey,
     searchQuery: debouncedSearchQuery,
@@ -975,6 +988,7 @@ export function useUsageAnalytics(
     throttleMs: 0,
     allowWhenDisabled: true,
     paused: routePaused || activeTabState !== 'rhythm',
+    keepPreviousData: true,
     securityScopeKey: analyticsSecurityScopeKey,
   });
 

@@ -1,7 +1,10 @@
+import { resolveHeatmapCellStorageAndBounds } from './adapters';
 import { CUBE_COL, rowEffectiveTokens } from './cubePivot';
 import type {
   UsageAnalyticsRangeBounds,
   UsageHeatmapMetricKey,
+  UsageHeatmapPoint,
+  UsageHeatmapRangeContext,
   UsageTokenAnatomyScope,
 } from './types';
 
@@ -1649,4 +1652,143 @@ export function mergeRhythmActiveSessionsIntoWeekdayGrid(
       activeSessions: slotKnown.has(key) ? (slotTotals.get(key) ?? 0) : null,
     };
   });
+}
+
+export type LegacyHeatmapPointInput = UsageHeatmapPoint & {
+  beforeStorage?: boolean;
+  pricedCalls?: number;
+};
+
+export function adaptLegacyHeatmapToWeekdayCells(
+  points: ReadonlyArray<LegacyHeatmapPointInput>,
+  options: {
+    rangeContext?: UsageHeatmapRangeContext | null;
+    firstStoredMs?: number | null;
+    pricingUnavailable?: boolean;
+  } = {}
+): RhythmWeekdayHourCell[] {
+  const { rangeContext = null, firstStoredMs = null, pricingUnavailable = false } = options;
+  const pointsByCell = new Map<string, LegacyHeatmapPointInput>();
+
+  for (const raw of points) {
+    if (
+      !Number.isInteger(raw.weekday) ||
+      raw.weekday < 0 ||
+      raw.weekday >= 7 ||
+      !Number.isInteger(raw.hour) ||
+      raw.hour < 0 ||
+      raw.hour >= 24 ||
+      !Number.isFinite(raw.requestCount) ||
+      raw.requestCount < 0
+    ) {
+      continue;
+    }
+    pointsByCell.set(`${raw.weekday}-${raw.hour}`, raw);
+  }
+
+  if (rangeContext?.cellSamples) {
+    for (const [cellKey, sample] of Object.entries(rangeContext.cellSamples)) {
+      if (sample.sampleCount <= 0 || pointsByCell.has(cellKey)) continue;
+      const [weekdayRaw, hourRaw] = cellKey.split('-');
+      const weekday = Number(weekdayRaw);
+      const hour = Number(hourRaw);
+      if (
+        !Number.isInteger(weekday) ||
+        weekday < 0 ||
+        weekday >= 7 ||
+        !Number.isInteger(hour) ||
+        hour < 0 ||
+        hour >= 24
+      ) {
+        continue;
+      }
+      pointsByCell.set(cellKey, {
+        weekday,
+        hour,
+        requestCount: 0,
+        successCount: 0,
+        failureCount: 0,
+        totalTokens: 0,
+        estimatedCost: 0,
+        failureRate: 0,
+      });
+    }
+  }
+
+  if (pointsByCell.size === 0) return [];
+
+  const out: RhythmWeekdayHourCell[] = [];
+  for (const point of pointsByCell.values()) {
+    const calls = Number.isFinite(point.requestCount) && point.requestCount > 0 ? point.requestCount : 0;
+    const failedCalls =
+      Number.isFinite(point.failureCount) && point.failureCount > 0
+        ? Math.min(calls, point.failureCount)
+        : 0;
+    const successCalls =
+      Number.isFinite(point.successCount) && point.successCount > 0
+        ? Math.min(calls, point.successCount)
+        : Math.max(0, calls - failedCalls);
+    const beforeFirstStored =
+      Boolean(point.beforeStorage) ||
+      (calls === 0 && rangeContext
+        ? resolveHeatmapCellStorageAndBounds(
+            rangeContext,
+            { weekday: point.weekday, hour: point.hour },
+            firstStoredMs
+          ).isBeforeFirstStored
+        : false);
+    const status: RhythmCellStatus =
+      calls > 0
+        ? failedCalls >= calls
+          ? 'all_failed'
+          : 'active'
+        : beforeFirstStored
+          ? 'before_storage'
+          : 'idle';
+    const costValid = Number.isFinite(point.estimatedCost) && point.estimatedCost >= 0;
+    const cellPricingUnavailable =
+      pricingUnavailable ||
+      !costValid ||
+      (calls > 0 && typeof point.pricedCalls === 'number' && point.pricedCalls === 0);
+    const costUsdRaw = costValid ? point.estimatedCost : 0;
+    const costUsd = cellPricingUnavailable ? null : costUsdRaw;
+    const pricedCalls =
+      typeof point.pricedCalls === 'number'
+        ? point.pricedCalls
+        : cellPricingUnavailable
+          ? 0
+          : calls;
+    const sampleSlots =
+      rangeContext?.cellSamples?.[`${point.weekday}-${point.hour}`]?.sampleCount ??
+      (calls > 0 ? 1 : 0);
+
+    out.push({
+      weekday: point.weekday,
+      hour: point.hour,
+      status,
+      sampleSlots,
+      calls,
+      successCalls,
+      failedCalls,
+      failureRate: calls > 0 ? Math.min(1, failedCalls / calls) : 0,
+      totalTokens: Number.isFinite(point.totalTokens) && point.totalTokens > 0 ? point.totalTokens : 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      costUsd,
+      costUsdRaw,
+      pricedCalls,
+      costPerCall: costUsd !== null && calls > 0 ? costUsd / calls : null,
+      cacheHitRate: null,
+      avgLatencyMs: null,
+      latencySamples: 0,
+      avgTtftMs: null,
+      ttftSamples: 0,
+      avgTps: null,
+      streamCalls: 0,
+      activeSessions: null,
+    });
+  }
+
+  return out.sort((a, b) => a.weekday - b.weekday || a.hour - b.hour);
 }
