@@ -323,6 +323,44 @@ describe('SessionDetailDrawer full_retention scope toggle', () => {
     });
     const drawer = renderer.root.findByProps({ 'data-testid': 'session-detail-drawer' });
     expect(getText(drawer)).not.toContain(String(windowRow.inclusive.requests));
+    expect(renderer.root.findAllByProps({ 'data-testid': 'session-detail-hero-skeleton' })).toHaveLength(1);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'session-detail-section-loading' })).toHaveLength(1);
     expect(getText(drawer)).toContain('usage_analytics.sessions_loading');
+  });
+
+  it('retains full_retention KPIs, retention notice, and scope toggle while loading another section tab', () => {
+    const windowRow = makeSessionRow();
+    const fullRow: AnalyticsSessionRow = {
+      ...windowRow,
+      inclusive: { ...windowRow.inclusive, requests: 912, cost_usd: 2.45, priced_requests: 912 },
+    };
+    const pendingTabState: SessionsState = {
+      ...makeState([]),
+      row: windowRow,
+      section: 'composition',
+      detailScopeMode: 'full_retention',
+      detailScopeSupported: true,
+      detailScopeSummary: {
+        session: fullRow,
+        coverage: {
+          retained_requests: 912,
+          attributed_requests: 912,
+          is_truncated_by_retention: false,
+          retention_start_ms: 1797000000000,
+        },
+      },
+      detail: null,
+      detailLoading: true,
+    };
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<SessionDetailDrawer state={pendingTabState} />);
+    });
+    const drawer = renderer.root.findByProps({ 'data-testid': 'session-detail-drawer' });
+    expect(getText(drawer)).toContain('912');
+    expect(renderer.root.findAllByProps({ 'data-testid': 'session-detail-scope-toggle' })).toHaveLength(1);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'session-detail-retention-notice' })).toHaveLength(1);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'session-detail-hero-skeleton' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'session-detail-section-loading' })).toHaveLength(1);
   });
 });

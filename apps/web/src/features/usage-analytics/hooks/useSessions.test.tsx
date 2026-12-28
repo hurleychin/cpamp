@@ -300,4 +300,66 @@ describe('useSessions', () => {
     expect(current.detailFailure).toBeNull();
     expect(current.detail?.pages[0].session.ref).toBe('opaque-fresh');
   });
+
+  it('retains detailScopeSupported and full_retention detailScopeSummary across section switches until invalidated', async () => {
+    const fullRow = { ...row, inclusive: { ...row.inclusive, requests: 406, cost_usd: 0.61 } };
+    let resolveComposition: ((val: unknown) => void) | null = null;
+    mocks.list.mockResolvedValueOnce(response);
+    mocks.detail
+      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null })
+      .mockResolvedValueOnce({
+        session: fullRow,
+        section: 'requests',
+        scope_mode: 'full_retention',
+        coverage: { retained_requests: 406, attributed_requests: 406, is_truncated_by_retention: false, retention_start_ms: 1797000000000 },
+        nodes: [],
+        timeline: [],
+        composition: [],
+        requests: [],
+        next_cursor: null,
+      })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveComposition = resolve; }));
+
+    await act(async () => { renderer = create(<Harness value={usage} />); });
+    await act(async () => current.select(row));
+    expect(current.detailScopeSupported).toBe(true);
+
+    await act(async () => current.setDetailScopeMode('full_retention'));
+    expect(current.detailScopeSummary?.session.inclusive.requests).toBe(406);
+
+    await act(async () => current.setSection('composition'));
+    expect(current.detailLoading).toBe(true);
+    expect(current.detail).toBeNull();
+    expect(current.detailScopeSupported).toBe(true);
+    expect(current.detailScopeSummary?.session.inclusive.requests).toBe(406);
+    expect(current.detailScopeSummary?.coverage?.retained_requests).toBe(406);
+
+    await act(async () => {
+      resolveComposition?.({
+        session: fullRow,
+        section: 'composition',
+        scope_mode: 'full_retention',
+        nodes: [],
+        timeline: [],
+        composition: [],
+        requests: [],
+        next_cursor: null,
+      });
+    });
+    expect(current.detailLoading).toBe(false);
+    expect(current.detail?.section).toBe('composition');
+  });
+
+  it('does not expose detailScopeSummary when response scope_mode disagrees with requested full_retention mode', async () => {
+    mocks.list.mockResolvedValueOnce(response);
+    mocks.detail
+      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null })
+      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null });
+
+    await act(async () => { renderer = create(<Harness value={usage} />); });
+    await act(async () => current.select(row));
+    await act(async () => current.setDetailScopeMode('full_retention'));
+
+    expect(current.detailScopeSummary).toBeNull();
+  });
 });

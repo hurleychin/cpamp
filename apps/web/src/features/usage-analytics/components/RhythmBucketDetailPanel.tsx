@@ -133,6 +133,7 @@ export function RhythmBucketDetailPanel({
   useEffect(() => {
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     if (
+      typeof HTMLElement !== 'undefined' &&
       active instanceof HTMLElement &&
       active.closest('[data-testid="rhythm-weekday-extended-chart"]')
     ) {

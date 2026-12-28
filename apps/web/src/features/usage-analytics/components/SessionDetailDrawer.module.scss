@@ -1,3 +1,5 @@
+@use '@/styles/variables.scss' as *;
+
 .headerBadge {
   display: inline-flex;
   align-items: center;
@@ -12,14 +14,34 @@
   white-space: nowrap;
 }
 
-
 .drawerTabsRow {
+  position: sticky;
+  top: -$spacing-md;
+  z-index: 4;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
-  width: 100%;
+  gap: 6px 12px;
+  min-height: 43px;
+  margin-inline: -$spacing-lg;
+  padding: 0 $spacing-lg;
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 76%, transparent);
+  border-bottom: 1px solid var(--border-color);
+  background: var(--app-surface-strong);
+}
+
+.detailTabs {
+  position: static;
+  top: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 42px;
+  min-height: 42px;
+  margin-inline: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 
 .scopeToggle {
@@ -27,7 +49,121 @@
   align-items: center;
   flex: 0 0 auto;
   margin-inline-start: auto;
+  padding: 4px 0;
 }
+
+.metaSkeleton {
+  display: inline-block;
+  width: 220px;
+  max-width: 100%;
+  height: 14px;
+  border-radius: var(--app-radius-xs);
+  background: var(--surface-subtle-strong);
+  animation: detailSkeletonPulse 1.4s ease-in-out infinite;
+}
+
+.heroValueSkeleton {
+  display: inline-block;
+  width: 64px;
+  height: 21px;
+  margin-top: 1px;
+  border-radius: var(--app-radius-xs);
+  background: var(--surface-subtle-strong);
+  animation: detailSkeletonPulse 1.4s ease-in-out infinite;
+}
+
+.sectionSkeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-height: 240px;
+  animation: detailSkeletonReveal 160ms ease 80ms both;
+}
+
+.sectionSkeletonRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-subtle);
+
+  &:first-of-type {
+    border-top: 0;
+  }
+}
+
+.skeletonBarLg,
+.skeletonBarMd,
+.skeletonBarSm,
+.skeletonBarXs {
+  display: inline-block;
+  height: 12px;
+  border-radius: var(--app-radius-xs);
+  background: var(--surface-subtle-strong);
+  animation: detailSkeletonPulse 1.4s ease-in-out infinite;
+}
+
+.skeletonBarLg {
+  width: 54%;
+}
+
+.skeletonBarMd {
+  width: 42%;
+}
+
+.skeletonBarSm {
+  width: 72px;
+}
+
+.skeletonBarXs {
+  width: 52px;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@keyframes detailSkeletonPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+@keyframes detailSkeletonReveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .metaSkeleton,
+  .heroValueSkeleton,
+  .sectionSkeleton,
+  .skeletonBarLg,
+  .skeletonBarMd,
+  .skeletonBarSm,
+  .skeletonBarXs {
+    animation: none;
+  }
+}
+
 .heroCard {
   display: flex;
   flex-direction: column;
@@ -698,10 +834,14 @@
 }
 
 @media (max-width: 640px) {
+  .drawerTabsRow {
+    margin-inline: -$spacing-lg;
+    padding: 0 12px;
+  }
+
   .detailTabs[role='tablist'] {
     gap: 4px;
-    padding-inline: 8px;
-
+    padding-inline: 0;
     > button[role='tab'] {
       flex: 1 0 auto;
       justify-content: center;

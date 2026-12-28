@@ -39,6 +39,11 @@ export interface SessionsState {
   setSection: (value: AnalyticsSessionSection) => void;
   detailScopeMode: AnalyticsSessionDetailScopeMode;
   setDetailScopeMode: (value: AnalyticsSessionDetailScopeMode) => void;
+  detailScopeSupported?: boolean;
+  detailScopeSummary?: {
+    session: AnalyticsSessionRow;
+    coverage?: AnalyticsSessionDetailResponse['coverage'];
+  } | null;
   detail: Detail | null;
   failure: SessionFailure | null;
   detailFailure: SessionFailure | null;
@@ -100,15 +105,16 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
   const [expiredRef, setExpiredRef] = useState<{ scope: Scope; ref: string } | null>(null);
   const sessionExpired = Boolean(sessionRef && expiredRef && expiredRef.scope === scope && expiredRef.ref === sessionRef);
   const detailEntryKey = `${section}:${detailScopeMode}`;
-  const cachedDetail =
+  const activeDetailCache =
     sessionRef &&
     !sessionExpired &&
     detailCache &&
     detailCache.scope === scope &&
     detailCache.ref === sessionRef &&
     detailCache.revision === detailRevision
-      ? (detailCache.entries[detailEntryKey] ?? null)
+      ? detailCache
       : null;
+  const cachedDetail = activeDetailCache ? (activeDetailCache.entries[detailEntryKey] ?? null) : null;
   const visibleDetail =
     cachedDetail &&
     cachedDetail.scope.selection === selection &&
@@ -116,6 +122,40 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     cachedDetail.scope.scopeMode === detailScopeMode
       ? cachedDetail
       : null;
+  const detailScopeSupported = Boolean(
+    activeDetailCache &&
+      sessionRef &&
+      selection &&
+      Object.values(activeDetailCache.entries).some(
+        (entry) =>
+          entry.scope.selection === selection &&
+          entry.pages[0]?.session.ref === sessionRef &&
+          Boolean(entry.pages[0]?.scope_mode)
+      )
+  );
+  const detailScopeSummary = useMemo(() => {
+    if (!activeDetailCache || !sessionRef || !selection) return null;
+    const matchesScope = (page?: AnalyticsSessionDetailResponse) =>
+      Boolean(
+        page &&
+          page.session.ref === sessionRef &&
+          (page.scope_mode ?? 'window') === detailScopeMode
+      );
+    const currentPage = visibleDetail?.pages[visibleDetail.page];
+    const matchedPage =
+      (matchesScope(currentPage) ? currentPage : undefined) ??
+      Object.values(activeDetailCache.entries).find(
+        (entry) =>
+          entry.scope.selection === selection &&
+          entry.scope.scopeMode === detailScopeMode &&
+          matchesScope(entry.pages[0])
+      )?.pages[0];
+    if (!matchedPage) return null;
+    return {
+      session: matchedPage.session,
+      coverage: matchedPage.coverage,
+    };
+  }, [activeDetailCache, detailScopeMode, selection, sessionRef, visibleDetail]);
   const fromMs = usage.bounds?.fromMs;
   const toMs = usage.bounds?.toMs;
   const refreshNonce = usage.sessionsRefreshNonce;
@@ -393,6 +433,7 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
   return {
     sort, setSort, pageSize, setPageSize, snapshot: current, row, section, setSection,
     detailScopeMode, setDetailScopeMode: changeDetailScopeMode,
+    detailScopeSupported, detailScopeSummary,
     detail: visibleDetail, failure, detailFailure, loading, detailLoading, movePage, moveDetailPage,
     select: (value: AnalyticsSessionRow | null) => {
       if (value && loading) return;

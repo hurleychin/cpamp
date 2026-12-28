@@ -184,16 +184,25 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
       ? candidatePage
       : undefined;
   const isFullRetention = state.detailScopeMode === 'full_retention';
-  const fullRetentionSupported = Boolean(page?.scope_mode) || isFullRetention;
-  const headerRow =
-    isFullRetention && page?.scope_mode === 'full_retention' ? page.session : selectedRow;
-  const metricsRow = isFullRetention
-    ? page?.scope_mode === 'full_retention'
+  const fullRetentionSupported =
+    Boolean(page?.scope_mode) || Boolean(state.detailScopeSupported) || isFullRetention;
+  const cachedFullSummary =
+    isFullRetention && state.detailScopeSummary?.session.ref === selectedRow?.ref
+      ? state.detailScopeSummary
+      : null;
+  const resolvedFullSession =
+    isFullRetention && page?.scope_mode === 'full_retention'
       ? page.session
-      : null
-    : selectedRow;
+      : (cachedFullSummary?.session ?? null);
+  const resolvedFullCoverage =
+    isFullRetention && page?.scope_mode === 'full_retention'
+      ? page.coverage
+      : cachedFullSummary?.coverage;
+  const headerRow = resolvedFullSession ?? selectedRow;
+  const metricsRow = isFullRetention ? resolvedFullSession : selectedRow;
   const row = metricsRow;
-  const fullRetentionCoverage = isFullRetention ? page?.coverage : undefined;
+  const fullRetentionCoverage = isFullRetention ? resolvedFullCoverage : undefined;
+  const showHeroSkeleton = isFullRetention && !row && state.detailLoading && !state.detailFailure;
   const count = page
     ? state.section === 'tree'
       ? page.nodes.length
@@ -359,7 +368,9 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                       ? t('usage_analytics.sessions_models_count', { count: number(row.models.length) })
                       : row.models[0] || null,
                   ]
-                : []
+                : showHeroSkeleton
+                  ? [<span key="meta-skeleton" className={styles.metaSkeleton} aria-hidden="true" />]
+                  : []
             }
           />
         ) : undefined
@@ -404,7 +415,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
               labelledBy={`${id}-tab-${state.section}`}
               testId={`session-detail-${state.section}`}
             >
-              {row && (
+              {row ? (
               <section className={styles.heroCard} aria-label={t('usage_analytics.sessions_total')}>
                 <div className={styles.heroGrid}>
                   <div className={styles.heroMetric}>
@@ -484,9 +495,34 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                   </div>
                 ) : null}
               </section>
-              )}
+              ) : showHeroSkeleton ? (
+              <section
+                className={styles.heroCard}
+                aria-label={t('usage_analytics.sessions_total')}
+                data-testid="session-detail-hero-skeleton"
+              >
+                <div className={styles.heroGrid}>
+                  <div className={styles.heroMetric}>
+                    <span className={styles.heroLabel}>{t('usage_analytics.sessions_cost')}</span>
+                    <span className={styles.heroValueSkeleton} aria-hidden="true" />
+                  </div>
+                  <div className={styles.heroMetric}>
+                    <span className={styles.heroLabel}>{t('usage_analytics.sessions_requests')}</span>
+                    <span className={styles.heroValueSkeleton} aria-hidden="true" />
+                  </div>
+                  <div className={styles.heroMetric}>
+                    <span className={styles.heroLabel}>{t('usage_analytics.sessions_tokens')}</span>
+                    <span className={styles.heroValueSkeleton} aria-hidden="true" />
+                  </div>
+                  <div className={styles.heroMetric}>
+                    <span className={styles.heroLabel}>{t('usage_analytics.sessions_cache')}</span>
+                    <span className={styles.heroValueSkeleton} aria-hidden="true" />
+                  </div>
+                </div>
+              </section>
+              ) : null}
 
-              {isFullRetention && page && row ? (
+              {isFullRetention && row ? (
                 <p
                   className={fullRetentionCoverage?.is_truncated_by_retention ? styles.retentionNoticeWarn : styles.notice}
                   data-testid="session-detail-retention-notice"
@@ -522,7 +558,37 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                 </p>
               )}
 
-              {state.detailLoading && !page && <p role="status" className={styles.subtle}>{t('usage_analytics.sessions_loading')}</p>}
+              {state.detailLoading && !state.detailFailure && !page ? (
+                <DrawerSectionCard title={sectionTitle}>
+                  <div
+                    className={styles.sectionSkeleton}
+                    role="status"
+                    data-testid="session-detail-section-loading"
+                  >
+                    <span className={styles.srOnly}>{t('usage_analytics.sessions_loading')}</span>
+                    <div className={styles.sectionSkeletonRow} aria-hidden="true">
+                      <span className={styles.skeletonBarLg} />
+                      <span className={styles.skeletonBarSm} />
+                    </div>
+                    <div className={styles.sectionSkeletonRow} aria-hidden="true">
+                      <span className={styles.skeletonBarMd} />
+                      <span className={styles.skeletonBarSm} />
+                    </div>
+                    <div className={styles.sectionSkeletonRow} aria-hidden="true">
+                      <span className={styles.skeletonBarLg} />
+                      <span className={styles.skeletonBarXs} />
+                    </div>
+                    <div className={styles.sectionSkeletonRow} aria-hidden="true">
+                      <span className={styles.skeletonBarMd} />
+                      <span className={styles.skeletonBarSm} />
+                    </div>
+                    <div className={styles.sectionSkeletonRow} aria-hidden="true">
+                      <span className={styles.skeletonBarLg} />
+                      <span className={styles.skeletonBarXs} />
+                    </div>
+                  </div>
+                </DrawerSectionCard>
+              ) : null}
 
               {page && row && (
                 <DrawerSectionCard
