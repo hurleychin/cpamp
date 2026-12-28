@@ -359,7 +359,133 @@ describe('useSessions', () => {
     await act(async () => { renderer = create(<Harness value={usage} />); });
     await act(async () => current.select(row));
     await act(async () => current.setDetailScopeMode('full_retention'));
-
     expect(current.detailScopeSummary).toBeNull();
+  });
+
+  it('ignores out-of-order detail replies and stale errors across rapid scope and section switches', async () => {
+    const fullRow = { ...row, inclusive: { ...row.inclusive, requests: 406, cost_usd: 0.61 } };
+    let rejectFullRequests!: (error: unknown) => void;
+    let resolveFullComposition!: (val: unknown) => void;
+    let resolveFullTimeline!: (val: unknown) => void;
+    let rejectFreshTimeline!: (error: unknown) => void;
+    let resolveLateFullRequests!: (val: unknown) => void;
+    mocks.list.mockResolvedValueOnce(response);
+    mocks.detail
+      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null })
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFullRequests = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFullComposition = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFullTimeline = resolve; }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFreshTimeline = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveLateFullRequests = resolve; }));
+
+    await act(async () => { renderer = create(<Harness value={usage} />); });
+    await act(async () => current.select(row));
+    await act(async () => current.setDetailScopeMode('full_retention'));
+    await act(async () => current.setSection('composition'));
+
+    await act(async () => {
+      resolveFullComposition({
+        session: fullRow,
+        section: 'composition',
+        scope_mode: 'full_retention',
+        nodes: [],
+        timeline: [],
+        composition: [],
+        requests: [],
+        next_cursor: null,
+      });
+    });
+    expect(current.detail?.section).toBe('composition');
+    expect(current.detailScopeSummary?.session.inclusive.requests).toBe(406);
+    expect(current.detailLoading).toBe(false);
+    expect(current.detailFailure).toBeNull();
+
+    // Switch to uncached timeline (pending), immediately bounce back to cached composition, then timeline resolves late.
+    await act(async () => current.setSection('timeline'));
+    expect(current.detailLoading).toBe(true);
+    await act(async () => current.setSection('composition'));
+    expect(current.detailLoading).toBe(false);
+    expect(current.detail?.section).toBe('composition');
+
+    await act(async () => {
+      resolveFullTimeline({
+        session: { ...fullRow, inclusive: { ...fullRow.inclusive, requests: 999 } },
+        section: 'timeline',
+        scope_mode: 'full_retention',
+        nodes: [],
+        timeline: [],
+        composition: [],
+        requests: [],
+        next_cursor: null,
+      });
+    });
+    expect(current.detail?.section).toBe('composition');
+    expect(current.detail?.pages[0].session.inclusive.requests).toBe(406);
+
+    // Revisiting timeline must trigger a fresh fetch (superseded late reply did not populate cache),
+    // and a late 500 from superseded full_retention/requests must not overwrite a distinct active failure.
+    await act(async () => current.setSection('timeline'));
+    expect(mocks.detail).toHaveBeenCalledTimes(5);
+    expect(current.detailLoading).toBe(true);
+    await act(async () => { rejectFreshTimeline({ status: 400, code: 'session_query_budget_exceeded' }); });
+    expect(current.detailFailure).toBe('budget');
+    await act(async () => { rejectFullRequests({ status: 500 }); });
+    expect(current.detailFailure).toBe('budget');
+
+    // Switch to uncached full_retention/requests (pending), immediately bounce to cached window/requests.
+    await act(async () => current.setSection('requests'));
+    expect(current.detailLoading).toBe(true);
+    await act(async () => current.setDetailScopeMode('window'));
+    expect(current.detailLoading).toBe(false);
+    expect(current.detailScopeMode).toBe('window');
+    expect(current.detail?.pages[0].session.inclusive.requests).toBe(1);
+
+    // Late full_retention/requests reply must not bleed into window scope.
+    await act(async () => {
+      resolveLateFullRequests({
+        session: { ...fullRow, inclusive: { ...fullRow.inclusive, requests: 777 } },
+        section: 'requests',
+        scope_mode: 'full_retention',
+        nodes: [],
+        timeline: [],
+        composition: [],
+        requests: [],
+        next_cursor: null,
+      });
+    });
+    expect(current.detailScopeMode).toBe('window');
+    expect(current.detail?.pages[0].session.inclusive.requests).toBe(1);
+    expect(current.detailScopeSummary?.session.inclusive.requests).toBe(1);
+  });
+
+  it('retains full_retention scope, summary, and section detail when a same-scope list refresh fails', async () => {
+    const fullRow = { ...row, inclusive: { ...row.inclusive, requests: 406, cost_usd: 0.61 } };
+    mocks.list.mockResolvedValueOnce(response).mockRejectedValueOnce({ status: 500 });
+    mocks.detail
+      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null })
+      .mockResolvedValueOnce({
+        session: fullRow,
+        section: 'requests',
+        scope_mode: 'full_retention',
+        coverage: { retained_requests: 406, attributed_requests: 406, is_truncated_by_retention: false, retention_start_ms: 1797000000000 },
+        nodes: [],
+        timeline: [],
+        composition: [],
+        requests: [],
+        next_cursor: null,
+      });
+
+    await act(async () => { renderer = create(<Harness value={usage} />); });
+    await act(async () => current.select(row));
+    await act(async () => current.setDetailScopeMode('full_retention'));
+    expect(current.detailScopeSummary?.session.inclusive.requests).toBe(406);
+
+    await act(async () => { renderer!.update(<Harness value={{ ...usage, sessionsRefreshNonce: 1 }} />); });
+    expect(current.failure).toBe('other');
+    expect(current.row?.ref).toBe(row.ref);
+    expect(current.detailScopeMode).toBe('full_retention');
+    expect(current.detailScopeSummary?.session.inclusive.requests).toBe(406);
+    expect(current.detail?.pages[0].session.inclusive.requests).toBe(406);
+    expect(current.detailFailure).toBeNull();
   });
 });

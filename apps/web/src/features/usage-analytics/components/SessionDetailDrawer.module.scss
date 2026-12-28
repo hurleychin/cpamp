@@ -14,6 +14,10 @@
   white-space: nowrap;
 }
 
+.detailScroll {
+  scrollbar-gutter: stable;
+}
+
 .drawerTabsRow {
   position: sticky;
   top: -$spacing-md;
@@ -52,32 +56,11 @@
   padding: 4px 0;
 }
 
-.metaSkeleton {
-  display: inline-block;
-  width: 220px;
-  max-width: 100%;
-  height: 14px;
-  border-radius: var(--app-radius-xs);
-  background: var(--surface-subtle-strong);
-  animation: detailSkeletonPulse 1.4s ease-in-out infinite;
-}
-
-.heroValueSkeleton {
-  display: inline-block;
-  width: 64px;
-  height: 21px;
-  margin-top: 1px;
-  border-radius: var(--app-radius-xs);
-  background: var(--surface-subtle-strong);
-  animation: detailSkeletonPulse 1.4s ease-in-out infinite;
-}
-
 .sectionSkeleton {
   display: flex;
   flex-direction: column;
   gap: 0;
-  min-height: 240px;
-  animation: detailSkeletonReveal 160ms ease 80ms both;
+  min-height: 320px;
 }
 
 .sectionSkeletonRow {
@@ -102,7 +85,6 @@
   height: 12px;
   border-radius: var(--app-radius-xs);
   background: var(--surface-subtle-strong);
-  animation: detailSkeletonPulse 1.4s ease-in-out infinite;
 }
 
 .skeletonBarLg {
@@ -133,34 +115,14 @@
   border: 0;
 }
 
-@keyframes detailSkeletonPulse {
-  0%,
-  100% {
-    opacity: 0.45;
-  }
-  50% {
-    opacity: 0.85;
-  }
+// Reserve geometry immediately; don't paint temporary content for fast reads.
+.sectionSkeletonReveal {
+  animation: detailSkeletonReveal 0s 120ms backwards;
 }
 
 @keyframes detailSkeletonReveal {
   from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .metaSkeleton,
-  .heroValueSkeleton,
-  .sectionSkeleton,
-  .skeletonBarLg,
-  .skeletonBarMd,
-  .skeletonBarSm,
-  .skeletonBarXs {
-    animation: none;
+    visibility: hidden;
   }
 }
 

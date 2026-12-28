@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LocalizedPaginationFooter } from '@/components/common/LocalizedPaginationFooter';
 import {
@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/Button';
 import { Drawer } from '@/components/ui/Drawer';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
-import type { AnalyticsSessionCompositionRow, AnalyticsSessionDetailScopeMode } from '@/services/api/usageService';
+import type { AnalyticsSessionCompositionRow, AnalyticsSessionDetailResponse, AnalyticsSessionDetailScopeMode } from '@/services/api/usageService';
 import { formatCompactNumber } from '@/utils/usage';
 import type { SessionsState } from '../hooks/useSessions';
 import { SessionTimelineChart } from '../charts/SessionTimelineChart';
@@ -171,63 +171,100 @@ const computeCredentialDisambiguators = (
   }
   return out;
 };
+
+type DetailSnapshot = {
+  ref: string;
+  scopeMode: AnalyticsSessionDetailScopeMode;
+  section: AnalyticsSessionDetailResponse['section'];
+  row: AnalyticsSessionDetailResponse['session'];
+  coverage: AnalyticsSessionDetailResponse['coverage'];
+  page: AnalyticsSessionDetailResponse;
+  pageIndex: number;
+};
+
 export function SessionDetailDrawer({ state }: { state: SessionsState }) {
   const { t, i18n } = useTranslation();
   const id = useId();
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [committed, setCommitted] = useState<DetailSnapshot | null>(null);
+  const scopeItems = useMemo(() => [
+    { id: 'window', label: t('usage_analytics.sessions_scope_window') },
+    { id: 'full_retention', label: t('usage_analytics.sessions_scope_full_retention') },
+  ] as const, [t]);
   const selectedRow = state.row;
-  const candidatePage = state.detail?.pages[state.detail.page];
-  // Never combine the refreshed summary with detail from an older snapshot or scope mode.
-  const page =
-    candidatePage &&
-    candidatePage.session.ref === selectedRow?.ref &&
+  const detail = state.detail;
+  const candidatePage = detail?.pages[detail.page];
+  const resolved: DetailSnapshot | null =
+    !state.detailFailure && selectedRow && detail && candidatePage &&
+    candidatePage.session.ref === selectedRow.ref &&
+    detail.section === state.section && candidatePage.section === state.section &&
     (candidatePage.scope_mode ?? 'window') === state.detailScopeMode
-      ? candidatePage
-      : undefined;
-  const isFullRetention = state.detailScopeMode === 'full_retention';
-  const fullRetentionSupported =
-    Boolean(page?.scope_mode) || Boolean(state.detailScopeSupported) || isFullRetention;
-  const cachedFullSummary =
-    isFullRetention && state.detailScopeSummary?.session.ref === selectedRow?.ref
-      ? state.detailScopeSummary
+      ? {
+          ref: selectedRow.ref,
+          scopeMode: state.detailScopeMode,
+          section: state.section,
+          row: candidatePage.session,
+          coverage: candidatePage.coverage,
+          page: candidatePage,
+          pageIndex: detail.page,
+        }
       : null;
-  const resolvedFullSession =
-    isFullRetention && page?.scope_mode === 'full_retention'
-      ? page.session
-      : (cachedFullSummary?.session ?? null);
-  const resolvedFullCoverage =
-    isFullRetention && page?.scope_mode === 'full_retention'
-      ? page.coverage
-      : cachedFullSummary?.coverage;
-  const headerRow = resolvedFullSession ?? selectedRow;
-  const metricsRow = isFullRetention ? resolvedFullSession : selectedRow;
-  const row = metricsRow;
-  const fullRetentionCoverage = isFullRetention ? resolvedFullCoverage : undefined;
-  const showHeroSkeleton = isFullRetention && !row && state.detailLoading && !state.detailFailure;
+
+  // Never carry a snapshot across a close, ref change, or failure (including retry).
+  const canKeepCommitted = committed?.ref === selectedRow?.ref && !state.detailFailure;
+  if (resolved) {
+    if (committed?.page !== resolved.page || committed.pageIndex !== resolved.pageIndex) {
+      setCommitted(resolved);
+    }
+  } else if (committed && !canKeepCommitted) {
+    setCommitted(null);
+  }
+
+  const displayed = resolved ?? (state.detailLoading && canKeepCommitted ? committed : null);
+  const displaySection = displayed?.section ?? state.section;
+  const displayScopeMode = displayed?.scopeMode ?? state.detailScopeMode;
+  const { page, coverage: fullRetentionCoverage, pageIndex = 0 } = displayed ?? {};
+  const isFullRetention = state.detailScopeMode === 'full_retention';
+  const fullRetentionSupported = Boolean(page?.scope_mode) || Boolean(state.detailScopeSupported) || isFullRetention;
+  const scopeSummary = state.detailScopeSummary;
+  const resolvedFullSession = scopeSummary?.session.ref === selectedRow?.ref ? scopeSummary?.session : null;
+  // A failed or unresolved full-retention read must not present the list's window metrics.
+  const fallbackRow = isFullRetention ? resolvedFullSession : selectedRow;
+  const row = displayed?.row ?? (state.detailFailure === 'expired' ? null : fallbackRow);
+  const headerRow = row ?? selectedRow;
+
+  useLayoutEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [selectedRow?.ref, displayScopeMode, displaySection]);
+
   const count = page
-    ? state.section === 'tree'
+    ? displaySection === 'tree'
       ? page.nodes.length
-      : state.section === 'timeline'
+      : displaySection === 'timeline'
         ? page.timeline.length
-        : state.section === 'composition'
+        : displaySection === 'composition'
           ? page.composition.length
           : page.requests.length
     : 0;
 
   const hasChildren = Boolean(row && (row.child_count > 0 || row.inclusive.requests > row.own.requests));
-  const sections = (['tree', 'timeline', 'composition', 'requests'] as const).map(section => ({
-    id: section,
-    label: t(`usage_analytics.sessions_section_${section}`),
-    count:
+  const sections = (['tree', 'timeline', 'composition', 'requests'] as const).map(section => {
+    const countValue =
       section === 'tree'
         ? hasChildren && row
           ? row.child_count + 1
           : undefined
         : section === 'requests' && row
           ? row.inclusive.requests
-          : undefined,
-    tabDomId: `${id}-tab-${section}`,
-    panelId: `${id}-panel-${section}`,
-  }));
+          : undefined;
+    return {
+      id: section,
+      label: t(`usage_analytics.sessions_section_${section}`),
+      count: countValue,
+      tabDomId: `${id}-tab-${section}`,
+      panelId: `${id}-panel-${section}`,
+    };
+  });
 
   const anomaly = (key: string) =>
     t(`usage_analytics.sessions_anomaly_${KNOWN_ANOMALIES.includes(key) ? key : 'unknown'}`);
@@ -279,25 +316,25 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
       : 'cost'
     : 'requests';
 
-  const showPagination = Boolean(state.detail && page && (state.detail.page > 0 || page.next_cursor));
+  const showPagination = Boolean(page && (pageIndex > 0 || page.next_cursor));
   const totalItems = page && typeof page.total === 'number' && page.total >= 0 ? page.total : null;
-  const totalPages = state.detail && page
+  const totalPages = page
     ? totalItems !== null
       ? Math.max(1, Math.ceil(totalItems / DETAIL_PAGE_SIZE))
-      : state.detail.page + (page.next_cursor ? 2 : 1)
+      : pageIndex + (page.next_cursor ? 2 : 1)
     : 1;
   const rootIdentity = headerRow ? sessionIdentityParts(headerRow, t) : null;
   const sectionTitle = (() => {
-    if (!row || !page) return t(`usage_analytics.sessions_section_${state.section}`);
-    if (state.section === 'tree') {
+    if (!row || !page) return t(`usage_analytics.sessions_section_${displaySection}`);
+    if (displaySection === 'tree') {
       return hasChildren
         ? t('usage_analytics.sessions_nodes_count', { count: number(totalItems ?? row.child_count + 1) })
         : t('usage_analytics.sessions_standalone');
     }
-    if (state.section === 'timeline') {
+    if (displaySection === 'timeline') {
       return t(timelineBucketGranularityKey(page.timeline_bucket_ms));
     }
-    if (state.section === 'composition') {
+    if (displaySection === 'composition') {
       if (compositionBasis === 'cost') {
         const partial = row.inclusive.priced_requests < row.inclusive.requests;
         return t(partial ? 'usage_analytics.sessions_basis_cost_partial' : 'usage_analytics.sessions_basis_cost');
@@ -309,23 +346,23 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
 
   const sectionHint = (() => {
     if (!row || !page) return undefined;
-    if (state.section === 'tree' && !hasChildren) {
+    if (displaySection === 'tree' && !hasChildren) {
       return t('usage_analytics.sessions_standalone_tree_hint');
     }
-    if (state.section === 'timeline' && showPagination) {
+    if (displaySection === 'timeline' && showPagination) {
       return t('usage_analytics.sessions_timeline_page_hint');
     }
-    if (state.section === 'composition' && compositionBasis === 'cost') {
+    if (displaySection === 'composition' && compositionBasis === 'cost') {
       return t('usage_analytics.sessions_composition_order_hint');
     }
-    if (state.section === 'requests' && hasChildren) {
+    if (displaySection === 'requests' && hasChildren) {
       return t('usage_analytics.sessions_requests_scope');
     }
     return undefined;
   })();
 
   const sectionMetaActions =
-    row && page && state.section === 'composition' && page.composition.length > 0 && canRankCompositionByCost ? (
+    row && page && displaySection === 'composition' && page.composition.length > 0 && canRankCompositionByCost ? (
       <SegmentedTabs<'cost' | 'requests'>
         variant="joined"
         size="sm"
@@ -346,10 +383,12 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
       open={Boolean(headerRow)}
       onClose={() => state.select(null)}
       width={DRAWER_WIDTH.LG}
+      bodyRef={bodyRef}
+      bodyClassName={styles.detailScroll}
       title={
         headerRow && rootIdentity ? (
           <DrawerIdentityHeader
-            icon={<SessionIdentityIcon clients={headerRow.client_categories} hasChildren={Boolean(row && row.child_count > 0)} brandSize={18} />}
+            icon={<SessionIdentityIcon clients={headerRow.client_categories} hasChildren={hasChildren} brandSize={18} />}
             iconBoxed
             title={rootIdentity.fullTitle}
             titleTrailing={
@@ -368,9 +407,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                       ? t('usage_analytics.sessions_models_count', { count: number(row.models.length) })
                       : row.models[0] || null,
                   ]
-                : showHeroSkeleton
-                  ? [<span key="meta-skeleton" className={styles.metaSkeleton} aria-hidden="true" />]
-                  : []
+                : []
             }
           />
         ) : undefined
@@ -399,10 +436,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                     ariaLabel={t('usage_analytics.sessions_scope_label')}
                     activeTab={state.detailScopeMode}
                     onChange={state.setDetailScopeMode}
-                    items={[
-                      { id: 'window', label: t('usage_analytics.sessions_scope_window') },
-                      { id: 'full_retention', label: t('usage_analytics.sessions_scope_full_retention') },
-                    ]}
+                    items={scopeItems}
                   />
                 </div>
               ) : null}
@@ -410,11 +444,6 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
           }
         >
           <DrawerViewport>
-            <DrawerTabPanel
-              id={`${id}-panel-${state.section}`}
-              labelledBy={`${id}-tab-${state.section}`}
-              testId={`session-detail-${state.section}`}
-            >
               {row ? (
               <section className={styles.heroCard} aria-label={t('usage_analytics.sessions_total')}>
                 <div className={styles.heroGrid}>
@@ -495,34 +524,9 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                   </div>
                 ) : null}
               </section>
-              ) : showHeroSkeleton ? (
-              <section
-                className={styles.heroCard}
-                aria-label={t('usage_analytics.sessions_total')}
-                data-testid="session-detail-hero-skeleton"
-              >
-                <div className={styles.heroGrid}>
-                  <div className={styles.heroMetric}>
-                    <span className={styles.heroLabel}>{t('usage_analytics.sessions_cost')}</span>
-                    <span className={styles.heroValueSkeleton} aria-hidden="true" />
-                  </div>
-                  <div className={styles.heroMetric}>
-                    <span className={styles.heroLabel}>{t('usage_analytics.sessions_requests')}</span>
-                    <span className={styles.heroValueSkeleton} aria-hidden="true" />
-                  </div>
-                  <div className={styles.heroMetric}>
-                    <span className={styles.heroLabel}>{t('usage_analytics.sessions_tokens')}</span>
-                    <span className={styles.heroValueSkeleton} aria-hidden="true" />
-                  </div>
-                  <div className={styles.heroMetric}>
-                    <span className={styles.heroLabel}>{t('usage_analytics.sessions_cache')}</span>
-                    <span className={styles.heroValueSkeleton} aria-hidden="true" />
-                  </div>
-                </div>
-              </section>
               ) : null}
 
-              {isFullRetention && row ? (
+              {displayed?.scopeMode === 'full_retention' && row ? (
                 <p
                   className={fullRetentionCoverage?.is_truncated_by_retention ? styles.retentionNoticeWarn : styles.notice}
                   data-testid="session-detail-retention-notice"
@@ -544,7 +548,15 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
               {row && row.anomalies.length > 0 && (
                 <p className={styles.notice}>{row.anomalies.map(anomaly).join(' · ')}</p>
               )}
-              {state.detailFailure && (
+
+            {sections.map(section => <DrawerTabPanel
+              key={section.id}
+              id={section.panelId}
+              labelledBy={section.tabDomId}
+              hidden={section.id !== displaySection}
+              testId={`session-detail-${section.id}`}
+            >
+              {section.id === state.section && state.detailFailure && (
                 <p role="alert" className={styles.notice}>
                   <span>{t(`usage_analytics.sessions_error_${state.detailFailure === 'other' ? 'generic' : state.detailFailure}`)}</span>
                   <Button
@@ -558,39 +570,37 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                 </p>
               )}
 
-              {state.detailLoading && !state.detailFailure && !page ? (
-                <DrawerSectionCard title={sectionTitle}>
-                  <div
-                    className={styles.sectionSkeleton}
-                    role="status"
-                    data-testid="session-detail-section-loading"
-                  >
-                    <span className={styles.srOnly}>{t('usage_analytics.sessions_loading')}</span>
-                    <div className={styles.sectionSkeletonRow} aria-hidden="true">
-                      <span className={styles.skeletonBarLg} />
-                      <span className={styles.skeletonBarSm} />
+              {section.id === state.section && state.detailLoading && !state.detailFailure && !page ? (
+                <>
+                  <span className={styles.srOnly} role="status">{t('usage_analytics.sessions_loading')}</span>
+                  <DrawerSectionCard title={sectionTitle} className={styles.sectionSkeletonReveal}>
+                    <div className={styles.sectionSkeleton} data-testid="session-detail-section-loading" aria-hidden="true">
+                      <div className={styles.sectionSkeletonRow}>
+                        <span className={styles.skeletonBarLg} />
+                        <span className={styles.skeletonBarSm} />
+                      </div>
+                      <div className={styles.sectionSkeletonRow}>
+                        <span className={styles.skeletonBarMd} />
+                        <span className={styles.skeletonBarSm} />
+                      </div>
+                      <div className={styles.sectionSkeletonRow}>
+                        <span className={styles.skeletonBarLg} />
+                        <span className={styles.skeletonBarXs} />
+                      </div>
+                      <div className={styles.sectionSkeletonRow}>
+                        <span className={styles.skeletonBarMd} />
+                        <span className={styles.skeletonBarSm} />
+                      </div>
+                      <div className={styles.sectionSkeletonRow}>
+                        <span className={styles.skeletonBarLg} />
+                        <span className={styles.skeletonBarXs} />
+                      </div>
                     </div>
-                    <div className={styles.sectionSkeletonRow} aria-hidden="true">
-                      <span className={styles.skeletonBarMd} />
-                      <span className={styles.skeletonBarSm} />
-                    </div>
-                    <div className={styles.sectionSkeletonRow} aria-hidden="true">
-                      <span className={styles.skeletonBarLg} />
-                      <span className={styles.skeletonBarXs} />
-                    </div>
-                    <div className={styles.sectionSkeletonRow} aria-hidden="true">
-                      <span className={styles.skeletonBarMd} />
-                      <span className={styles.skeletonBarSm} />
-                    </div>
-                    <div className={styles.sectionSkeletonRow} aria-hidden="true">
-                      <span className={styles.skeletonBarLg} />
-                      <span className={styles.skeletonBarXs} />
-                    </div>
-                  </div>
-                </DrawerSectionCard>
+                  </DrawerSectionCard>
+                </>
               ) : null}
 
-              {page && row && (
+              {section.id === displaySection && page && row && (
                 <DrawerSectionCard
                   title={sectionTitle}
                   hint={sectionHint}
@@ -598,7 +608,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                 >
                   {count === 0 && <EmptyState variant="inline" title={t('usage_analytics.sessions_no_details')} />}
 
-                  {state.section === 'tree' && page.nodes.length > 0 && (() => {
+                  {displaySection === 'tree' && page.nodes.length > 0 && (() => {
                     const totalCost = splitUseCost ? row.inclusive.cost_usd ?? 0 : 0;
                     return (
                       <div className={styles.tree}>
@@ -710,7 +720,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                     );
                   })()}
 
-                  {state.section === 'timeline' && page.timeline.length > 0 && (
+                  {displaySection === 'timeline' && page.timeline.length > 0 && (
                     <>
                       <SessionTimelineChart
                         items={page.timeline}
@@ -759,7 +769,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                     </>
                   )}
 
-                  {state.section === 'composition' && page.composition.length > 0 && (
+                  {displaySection === 'composition' && page.composition.length > 0 && (
                     <>
                       {(['model', 'credential'] as const).map(dimension => {
                         const items = page.composition.filter(item => item.dimension === dimension);
@@ -900,7 +910,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                     </>
                   )}
 
-                  {state.section === 'requests' && page.requests.length > 0 && (
+                  {displaySection === 'requests' && page.requests.length > 0 && (
                     <div className={styles.tableScroll}>
                       <table className={styles.requestTable} role="table">
                         <thead role="rowgroup">
@@ -992,7 +1002,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                   {showPagination ? (
                     <LocalizedPaginationFooter
                       variant="flush"
-                      currentPage={state.detail!.page + 1}
+                      currentPage={pageIndex + 1}
                       totalPages={totalPages}
                       totalCount={totalItems ?? 0}
                       startItem={0}
@@ -1003,23 +1013,16 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                       onPageSizeChange={() => {}}
                       infoText={
                         totalItems !== null
-                          ? t('usage_analytics.sessions_page_of', { page: state.detail!.page + 1, total: totalPages })
-                          : t('usage_analytics.sessions_page', { page: state.detail!.page + 1 })
+                          ? t('usage_analytics.sessions_page_of', { page: pageIndex + 1, total: totalPages })
+                          : t('usage_analytics.sessions_page', { page: pageIndex + 1 })
                       }
                       showPageJump={false}
-                      disabled={state.detailLoading || page.session.ref !== row.ref}
+                      disabled={state.detailLoading}
                     />
                   ) : null}
                 </DrawerSectionCard>
               )}
-            </DrawerTabPanel>
-            {sections
-              .filter(section => section.id !== state.section)
-              .map(section => (
-                <DrawerTabPanel key={section.id} id={section.panelId} labelledBy={section.tabDomId} hidden>
-                  {null}
-                </DrawerTabPanel>
-              ))}
+            </DrawerTabPanel>)}
           </DrawerViewport>
         </DrawerBodyShell>
       )}

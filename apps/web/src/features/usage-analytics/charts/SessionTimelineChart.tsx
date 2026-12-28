@@ -63,6 +63,8 @@ export function SessionTimelineChart({
   ]);
 
   const option = {
+    // Cached timeline visits should paint their final bars without replaying the entrance.
+    animation: false,
     grid: { left: 42, right: 16, top: hasFailures ? 26 : 14, bottom: crossesDay && !isDailyBucket ? 42 : 32 },
     legend: hasFailures
       ? {
