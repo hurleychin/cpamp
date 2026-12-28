@@ -177,7 +177,7 @@ func TestAnalyticsSessionsStrictLineageAndMetricScope(t *testing.T) {
 
 func oneSessionSection(t *testing.T, svc *Service, ref, section string) *AnalyticsSessionDetailResponse {
 	t.Helper()
-	result, err := svc.AnalyticsSessionDetail(AnalyticsSessionDetailRequest{SessionRef: ref, Section: section})
+	result, err := svc.AnalyticsSessionDetail(t.Context(), AnalyticsSessionDetailRequest{SessionRef: ref, Section: section})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestAnalyticsSessionsStablePaginationAndScopedTickets(t *testing.T) {
 	}
 	ref := first.Rows[0].Ref
 	detailReq := AnalyticsSessionDetailRequest{SessionRef: ref, Section: "requests", Limit: req.Limit}
-	detail, err := svc.AnalyticsSessionDetail(detailReq)
+	detail, err := svc.AnalyticsSessionDetail(t.Context(), detailReq)
 	if err != nil || detail.NextCursor == nil || len(detail.Requests) != 1 || detail.Requests[0].TimestampMS != sessionFixtureMS+5000 {
 		t.Fatalf("detail page one: %+v, %v", detail, err)
 	}
@@ -216,7 +216,7 @@ func TestAnalyticsSessionsStablePaginationAndScopedTickets(t *testing.T) {
 		t.Fatalf("page two changed after later insert: %+v, %v", second, err)
 	}
 	detailReq.Cursor = detail.NextCursor
-	continued, err := svc.AnalyticsSessionDetail(detailReq)
+	continued, err := svc.AnalyticsSessionDetail(t.Context(), detailReq)
 	if err != nil || continued.NextCursor != nil || len(continued.Requests) != 1 || continued.Requests[0].TimestampMS != sessionFixtureMS+1000 {
 		t.Fatalf("detail page two changed: %+v, %v", continued, err)
 	}
@@ -226,14 +226,14 @@ func TestAnalyticsSessionsStablePaginationAndScopedTickets(t *testing.T) {
 		{SessionRef: second.Rows[0].Ref, Section: "requests", Cursor: detail.NextCursor},
 		{SessionRef: "nonexistent", Section: "tree"},
 	} {
-		if _, err := svc.AnalyticsSessionDetail(bad); !errors.Is(err, ErrSessionExpired) {
+		if _, err := svc.AnalyticsSessionDetail(t.Context(), bad); !errors.Is(err, ErrSessionExpired) {
 			t.Fatalf("invalid detail cursor/ref read yielded %v", err)
 		}
 	}
 	if _, err := svc.AnalyticsSessions(t.Context(), AnalyticsSessionsRequest{Cursor: detail.NextCursor}); !errors.Is(err, ErrSessionExpired) {
 		t.Fatalf("detail ticket accepted on the list: %v", err)
 	}
-	if _, err := New(st).AnalyticsSessionDetail(AnalyticsSessionDetailRequest{SessionRef: ref, Section: "tree"}); !errors.Is(err, ErrSessionExpired) {
+	if _, err := New(st).AnalyticsSessionDetail(t.Context(), AnalyticsSessionDetailRequest{SessionRef: ref, Section: "tree"}); !errors.Is(err, ErrSessionExpired) {
 		t.Fatalf("reference crossed manager service boundary: %v", err)
 	}
 	newPage, err := svc.AnalyticsSessions(t.Context(), req)
@@ -272,7 +272,7 @@ func TestAnalyticsSessionsRefreshAfterSnapshotExpiry(t *testing.T) {
 		t.Fatalf("old cursor still usable: %v", err)
 	}
 	for _, ref := range []string{selected.Ref, selected.ReconcileKey} {
-		if _, err := svc.AnalyticsSessionDetail(AnalyticsSessionDetailRequest{SessionRef: ref, Section: "requests"}); !errors.Is(err, ErrSessionExpired) {
+		if _, err := svc.AnalyticsSessionDetail(t.Context(), AnalyticsSessionDetailRequest{SessionRef: ref, Section: "requests"}); !errors.Is(err, ErrSessionExpired) {
 			t.Fatalf("old ref or reconcile key usable for detail: %v", err)
 		}
 	}
@@ -449,7 +449,7 @@ func TestSessionSnapshotCacheExpiryCapacityAndImmutability(t *testing.T) {
 		t.Fatalf("publish: %+v, %v", first, err)
 	}
 	first.Rows[0].Models[0] = "mutated"
-	again, err := cache.detailPage(owner, AnalyticsSessionDetailRequest{SessionRef: first.Rows[0].Ref, Section: "tree"}, 1)
+	again, err := cache.detailPage(owner, AnalyticsSessionDetailRequest{SessionRef: first.Rows[0].Ref, Section: "tree"}, sessionScopeWindow, 1)
 	if err != nil || again.Session.Models[0] != "model-a" {
 		t.Fatalf("snapshot was changed by its reader: %+v, %v", again, err)
 	}
@@ -730,11 +730,11 @@ func TestSessionDetailProjectsSafeCredentialsAndRedactsSensitiveFields(t *testin
 	if len(list.Rows) != 1 {
 		t.Fatalf("want 1 session, got %d", len(list.Rows))
 	}
-	composition, err := svc.AnalyticsSessionDetail(AnalyticsSessionDetailRequest{SessionRef: list.Rows[0].Ref, Section: "composition", Limit: new(50)})
+	composition, err := svc.AnalyticsSessionDetail(t.Context(), AnalyticsSessionDetailRequest{SessionRef: list.Rows[0].Ref, Section: "composition", Limit: new(50)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	requests, err := svc.AnalyticsSessionDetail(AnalyticsSessionDetailRequest{SessionRef: list.Rows[0].Ref, Section: "requests", Limit: new(50)})
+	requests, err := svc.AnalyticsSessionDetail(t.Context(), AnalyticsSessionDetailRequest{SessionRef: list.Rows[0].Ref, Section: "requests", Limit: new(50)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -859,4 +859,152 @@ func TestAnalyticsSessionsRejectsOverBudgetCredentialIdentityBytes(t *testing.T)
 			t.Fatalf("expected ErrSessionQueryBudget for >4MiB aggregate oversized identities, got %v", err)
 		}
 	})
+}
+
+func TestAnalyticsSessionDetailFullRetentionScope(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	ctx := t.Context()
+	const (
+		rootID       = "full-ret-root"
+		childID      = "full-ret-child"
+		grandchildID = "full-ret-grandchild"
+	)
+	// Window is [sessionFixtureMS, sessionFixtureMS+10_000].
+	// Root runs BEFORE window; child runs INSIDE window; grandchild runs AFTER window;
+	// another key uses identical session IDs and must never leak into key A's tree.
+	for _, ev := range []sessionFixtureEvent{
+		{id: "pre-root", key: sessionFixtureKeyA, session: rootID, at: -7_200_000, model: "claude-sonnet-4-5"},
+		{id: "in-child", key: sessionFixtureKeyA, session: childID, parent: rootID, at: 2_000, model: "claude-sonnet-4-5"},
+		{id: "post-grand", key: sessionFixtureKeyA, session: grandchildID, parent: childID, at: 7_200_000, model: "claude-opus-4-5"},
+		{id: "other-key-root", key: sessionFixtureKeyB, session: rootID, at: 1_500, model: "gpt-5"},
+		{id: "other-key-child", key: sessionFixtureKeyB, session: childID, parent: rootID, at: 2_500, model: "gpt-5"},
+	} {
+		insertSessionFixtureEvent(t, db, ev)
+	}
+
+	svc := New(st)
+	req := sessionFixtureRequest()
+	req.Filters = &Filters{APIKeyHashes: []string{sessionFixtureKeyA}}
+	list, err := svc.AnalyticsSessions(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Rows) != 1 || list.Rows[0].Inclusive.Requests != 1 || list.Rows[0].Own.Requests != 0 {
+		t.Fatalf("unexpected windowed list row: %+v", list.Rows)
+	}
+	ref := list.Rows[0].Ref
+
+	// Event inserted after snapshot creation must remain excluded by snapshot watermark.
+	insertSessionFixtureEvent(t, db, sessionFixtureEvent{
+		id: "after-watermark", key: sessionFixtureKeyA, session: childID, parent: rootID, at: 9_000_000,
+	})
+
+	// Invalid scope_mode is rejected with 400 ErrSessionRequest.
+	if _, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: ref, Section: "tree", ScopeMode: "all_time",
+	}); !errors.Is(err, ErrSessionRequest) {
+		t.Fatalf("invalid scope_mode error = %v, want ErrSessionRequest", err)
+	}
+
+	// Default window scope sees only the single in-window child event.
+	winDetail, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: ref, Section: "requests", Limit: new(1),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if winDetail.ScopeMode != sessionScopeWindow || winDetail.Total != 1 || winDetail.Session.Inclusive.Requests != 1 {
+		t.Fatalf("unexpected window detail: %+v", winDetail)
+	}
+
+	// Full-retention scope expands to all 3 retained events across root/child/grandchild
+	// strictly under Key A and up to snapshot watermark (excluding after-watermark and Key B).
+	fullTree, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: ref, Section: "tree", ScopeMode: sessionScopeFullRetention,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fullTree.ScopeMode != sessionScopeFullRetention || fullTree.Total != 3 ||
+		fullTree.Session.Inclusive.Requests != 3 || fullTree.Session.Own.Requests != 1 ||
+		fullTree.Session.ChildCount != 2 || fullTree.Session.Inclusive.TotalTokens != 300 {
+		t.Fatalf("unexpected full_retention tree: %+v", fullTree)
+	}
+	if fullTree.Window == nil || fullTree.Window.FromMS != sessionFixtureMS-7_200_000 || fullTree.Window.ToMS != sessionFixtureMS+7_200_000+1 {
+		t.Fatalf("unexpected full_retention window: %+v", fullTree.Window)
+	}
+	if fullTree.Coverage == nil || fullTree.Coverage.RetainedRequests != 3 || fullTree.Coverage.IsTruncatedByRetention || fullTree.Coverage.RetentionStartMS == nil {
+		t.Fatalf("unexpected full_retention coverage: %+v", fullTree.Coverage)
+	}
+
+	// Subsequent section + pagination served from lazy per-root cache with isolated cursors.
+	fullReqs1, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: ref, Section: "requests", ScopeMode: sessionScopeFullRetention, Limit: new(2),
+	})
+	if err != nil || fullReqs1.Total != 3 || len(fullReqs1.Requests) != 2 || fullReqs1.NextCursor == nil {
+		t.Fatalf("full_retention requests page 1: %+v, %v", fullReqs1, err)
+	}
+	if _, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: ref, Section: "requests", ScopeMode: sessionScopeWindow, Cursor: fullReqs1.NextCursor, Limit: new(2),
+	}); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("full_retention cursor accepted in window scope: %v", err)
+	}
+	fullReqs2, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: ref, Section: "requests", ScopeMode: sessionScopeFullRetention, Cursor: fullReqs1.NextCursor, Limit: new(2),
+	})
+	if err != nil || len(fullReqs2.Requests) != 1 || fullReqs2.NextCursor != nil {
+		t.Fatalf("full_retention requests page 2: %+v, %v", fullReqs2, err)
+	}
+}
+
+func TestAnalyticsSessionDetailFullRetentionPreservesWindowRedactions(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	ctx := t.Context()
+	const (
+		rootA = "redaction-root-alpha"
+		rootB = "secret-other-root-98765"
+	)
+	// Two disconnected roots in the window; root A's model label embeds root B's ID.
+	// Both window and full_retention detail must redact root B's ID consistently.
+	for _, ev := range []sessionFixtureEvent{
+		{id: "ra-1", key: sessionFixtureKeyA, session: rootA, at: 1_000, model: "model-" + rootB},
+		{id: "rb-1", key: sessionFixtureKeyA, session: rootB, at: 2_000, model: "claude-sonnet-4-5"},
+	} {
+		insertSessionFixtureEvent(t, db, ev)
+	}
+
+	svc := New(st)
+	list, err := svc.AnalyticsSessions(ctx, sessionFixtureRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refA string
+	for _, row := range list.Rows {
+		if row.FirstMS == sessionFixtureMS+1_000 {
+			refA = row.Ref
+			break
+		}
+	}
+	if refA == "" {
+		t.Fatalf("root A not found in list: %+v", list.Rows)
+	}
+
+	winDetail, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: refA, Section: "requests", ScopeMode: sessionScopeWindow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullDetail, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: refA, Section: "requests", ScopeMode: sessionScopeFullRetention,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(winDetail.Requests) != 1 || winDetail.Requests[0].Model != "" {
+		t.Fatalf("window detail leaked disconnected root ID: %+v", winDetail.Requests)
+	}
+	if len(fullDetail.Requests) != 1 || fullDetail.Requests[0].Model != "" {
+		t.Fatalf("full_retention detail leaked disconnected root ID: %+v", fullDetail.Requests)
+	}
 }

@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/Button';
 import { Drawer } from '@/components/ui/Drawer';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
-import type { AnalyticsSessionCompositionRow } from '@/services/api/usageService';
+import type { AnalyticsSessionCompositionRow, AnalyticsSessionDetailScopeMode } from '@/services/api/usageService';
 import { formatCompactNumber } from '@/utils/usage';
 import type { SessionsState } from '../hooks/useSessions';
 import { SessionTimelineChart } from '../charts/SessionTimelineChart';
@@ -174,10 +174,26 @@ const computeCredentialDisambiguators = (
 export function SessionDetailDrawer({ state }: { state: SessionsState }) {
   const { t, i18n } = useTranslation();
   const id = useId();
-  const row = state.row;
+  const selectedRow = state.row;
   const candidatePage = state.detail?.pages[state.detail.page];
-  // Never combine the refreshed summary with detail from an older snapshot.
-  const page = candidatePage?.session.ref === row?.ref ? candidatePage : undefined;
+  // Never combine the refreshed summary with detail from an older snapshot or scope mode.
+  const page =
+    candidatePage &&
+    candidatePage.session.ref === selectedRow?.ref &&
+    (candidatePage.scope_mode ?? 'window') === state.detailScopeMode
+      ? candidatePage
+      : undefined;
+  const isFullRetention = state.detailScopeMode === 'full_retention';
+  const fullRetentionSupported = Boolean(page?.scope_mode) || isFullRetention;
+  const headerRow =
+    isFullRetention && page?.scope_mode === 'full_retention' ? page.session : selectedRow;
+  const metricsRow = isFullRetention
+    ? page?.scope_mode === 'full_retention'
+      ? page.session
+      : null
+    : selectedRow;
+  const row = metricsRow;
+  const fullRetentionCoverage = isFullRetention ? page?.coverage : undefined;
   const count = page
     ? state.section === 'tree'
       ? page.nodes.length
@@ -212,8 +228,8 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
       ? 'usage_analytics.telemetry_perf_cost_unpriced'
       : 'usage_analytics.sessions_partial_price');
 
-  const duration = row ? sessionDuration(row.first_ms, row.last_ms, i18n.language) : null;
-  const spansDays = Boolean(row && new Date(row.first_ms).toDateString() !== new Date(row.last_ms).toDateString());
+  const duration = headerRow ? sessionDuration(headerRow.first_ms, headerRow.last_ms, i18n.language) : null;
+  const spansDays = Boolean(headerRow && new Date(headerRow.first_ms).toDateString() !== new Date(headerRow.last_ms).toDateString());
   const cacheTone = row ? cacheRateTone(row.inclusive.cache_hit_rate) : null;
   const successRate =
     row && row.inclusive.requests > 0
@@ -261,8 +277,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
       ? Math.max(1, Math.ceil(totalItems / DETAIL_PAGE_SIZE))
       : state.detail.page + (page.next_cursor ? 2 : 1)
     : 1;
-  const rootIdentity = row ? sessionIdentityParts(row, t) : null;
-
+  const rootIdentity = headerRow ? sessionIdentityParts(headerRow, t) : null;
   const sectionTitle = (() => {
     if (!row || !page) return t(`usage_analytics.sessions_section_${state.section}`);
     if (state.section === 'tree') {
@@ -319,45 +334,68 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
 
   return (
     <Drawer
-      open={Boolean(row)}
+      open={Boolean(headerRow)}
       onClose={() => state.select(null)}
       width={DRAWER_WIDTH.LG}
       title={
-        row && rootIdentity ? (
+        headerRow && rootIdentity ? (
           <DrawerIdentityHeader
-            icon={<SessionIdentityIcon clients={row.client_categories} hasChildren={row.child_count > 0} brandSize={18} />}
+            icon={<SessionIdentityIcon clients={headerRow.client_categories} hasChildren={Boolean(row && row.child_count > 0)} brandSize={18} />}
             iconBoxed
             title={rootIdentity.fullTitle}
             titleTrailing={
-              row.child_count > 0 ? (
+              row && row.child_count > 0 ? (
                 <span className={styles.headerBadge}>
                   {t('usage_analytics.sessions_children_badge', { count: number(row.child_count) })}
                 </span>
               ) : undefined
             }
-            metaItems={[
-              `${compactSessionDate(row.first_ms, i18n.language)} – ${compactSessionDate(row.last_ms, i18n.language)}`,
-              duration ? t('usage_analytics.sessions_duration', { duration }) : null,
-              row.models.length > 1
-                ? t('usage_analytics.sessions_models_count', { count: number(row.models.length) })
-                : row.models[0] || null,
-            ]}
+            metaItems={
+              row
+                ? [
+                    `${compactSessionDate(row.first_ms, i18n.language)} – ${compactSessionDate(row.last_ms, i18n.language)}`,
+                    duration ? t('usage_analytics.sessions_duration', { duration }) : null,
+                    row.models.length > 1
+                      ? t('usage_analytics.sessions_models_count', { count: number(row.models.length) })
+                      : row.models[0] || null,
+                  ]
+                : []
+            }
           />
         ) : undefined
       }
     >
-      {row && (
+      {headerRow && (
         <DrawerBodyShell
           testId="session-detail-drawer"
           ariaBusy={state.detailLoading}
           tabs={
-            <DrawerTabBar
-              items={sections}
-              activeTab={state.section}
-              onChange={state.setSection}
-              className={styles.detailTabs}
-              ariaLabel={t('usage_analytics.sessions_detail')}
-            />
+            <div className={styles.drawerTabsRow}>
+              <DrawerTabBar
+                items={sections}
+                activeTab={state.section}
+                onChange={state.setSection}
+                className={styles.detailTabs}
+                ariaLabel={t('usage_analytics.sessions_detail')}
+              />
+              {fullRetentionSupported ? (
+                <div className={styles.scopeToggle} data-testid="session-detail-scope-toggle">
+                  <SegmentedTabs<AnalyticsSessionDetailScopeMode>
+                    variant="joined"
+                    size="sm"
+                    roleMode="group"
+                    responsiveFullWidth={false}
+                    ariaLabel={t('usage_analytics.sessions_scope_label')}
+                    activeTab={state.detailScopeMode}
+                    onChange={state.setDetailScopeMode}
+                    items={[
+                      { id: 'window', label: t('usage_analytics.sessions_scope_window') },
+                      { id: 'full_retention', label: t('usage_analytics.sessions_scope_full_retention') },
+                    ]}
+                  />
+                </div>
+              ) : null}
+            </div>
           }
         >
           <DrawerViewport>
@@ -366,6 +404,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
               labelledBy={`${id}-tab-${state.section}`}
               testId={`session-detail-${state.section}`}
             >
+              {row && (
               <section className={styles.heroCard} aria-label={t('usage_analytics.sessions_total')}>
                 <div className={styles.heroGrid}>
                   <div className={styles.heroMetric}>
@@ -445,11 +484,30 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                   </div>
                 ) : null}
               </section>
-
-              {row.anomalies.length > 0 && (
-                <p className={styles.notice}>{row.anomalies.map(anomaly).join(' · ')}</p>
               )}
 
+              {isFullRetention && page && row ? (
+                <p
+                  className={fullRetentionCoverage?.is_truncated_by_retention ? styles.retentionNoticeWarn : styles.notice}
+                  data-testid="session-detail-retention-notice"
+                >
+                  <span>
+                    {fullRetentionCoverage?.is_truncated_by_retention
+                      ? t('usage_analytics.sessions_full_retention_truncated_note', {
+                          from: sessionDate(row.first_ms, i18n.language),
+                          to: sessionDate(row.last_ms, i18n.language),
+                        })
+                      : t('usage_analytics.sessions_full_retention_note', {
+                          from: sessionDate(row.first_ms, i18n.language),
+                          to: sessionDate(row.last_ms, i18n.language),
+                        })}
+                  </span>
+                </p>
+              ) : null}
+
+              {row && row.anomalies.length > 0 && (
+                <p className={styles.notice}>{row.anomalies.map(anomaly).join(' · ')}</p>
+              )}
               {state.detailFailure && (
                 <p role="alert" className={styles.notice}>
                   <span>{t(`usage_analytics.sessions_error_${state.detailFailure === 'other' ? 'generic' : state.detailFailure}`)}</span>
@@ -466,7 +524,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
 
               {state.detailLoading && !page && <p role="status" className={styles.subtle}>{t('usage_analytics.sessions_loading')}</p>}
 
-              {page && (
+              {page && row && (
                 <DrawerSectionCard
                   title={sectionTitle}
                   hint={sectionHint}

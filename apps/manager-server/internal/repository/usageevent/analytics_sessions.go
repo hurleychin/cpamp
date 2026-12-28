@@ -1,6 +1,7 @@
 package usageevent
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -8,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/usage"
@@ -24,15 +26,20 @@ const (
 	maxSessionAncestorIdentities     = maxSessionWindowRows
 	sessionAncestorBatchSize     = 128
 	maxUnindexedSessionRows      = 20_000
-	sessionAncestorIndex         = "idx_usage_events_session_ancestry"
+	sessionAncestorIndex           = "idx_usage_events_session_ancestry"
+	sessionParentIndex             = "idx_usage_events_session_parent"
 
 	// Match strings.TrimSpace's Unicode White_Space set. SQLite lower only
 	// needs to handle ASCII: a valid Key digest has 64 ASCII hex digits.
 	// Keep these expressions in sync with the registered partial index.
-	sessionKeySQL            = `lower(trim(api_key_hash, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)))`
-	sessionIDSQL             = `cast(session_id as text) collate binary`
-	sessionIndexPredicateSQL = `length(cast(api_key_hash as blob)) <= 128
+	sessionKeySQL                  = `lower(trim(api_key_hash, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)))`
+	sessionIDSQL                   = `cast(session_id as text) collate binary`
+	sessionParentIDSQL             = `cast(parent_session_id as text) collate binary`
+	sessionIndexPredicateSQL       = `length(cast(api_key_hash as blob)) <= 128
 		and length(cast(session_id as blob)) between 1 and 512`
+	sessionParentIndexPredicateSQL = `length(cast(api_key_hash as blob)) <= 128
+		and length(cast(session_id as blob)) between 1 and 512
+		and length(cast(parent_session_id as blob)) between 1 and 512`
 )
 
 var (
@@ -122,6 +129,22 @@ func StreamSessionEventsTx(ctx context.Context, tx *sql.Tx, filter AnalyticsFilt
 	if where == "" {
 		where = "where 1=1"
 	}
+	query := sessionEventSelectSQL(false) + ` from usage_events ` + where + ` and id <= ? order by timestamp_ms, id limit ?`
+	rows, err := tx.QueryContext(ctx, query, append(args, watermark, maxSessionWindowRows+1)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	var oversizedIdentityBytes int
+	count := 0
+	_, err = scanSessionEventRows(rows, wantedClientSet, false, &count, &oversizedIdentityBytes, func(_ int64, event SessionEvent) error {
+		return visit(event)
+	})
+	return err
+}
+
+func sessionEventSelectSQL(includeRowID bool) string {
 	analyticsModel := usageidentity.SQLRequestAnalyticsModelExpression("model", "requested_model")
 	requestedModel := usageidentity.SQLEffectiveRequestedModelExpression("model", "requested_model")
 	rawProviderExpr := "coalesce(nullif(trim(auth_provider_snapshot), ''), trim(coalesce(provider, '')), '')"
@@ -160,8 +183,11 @@ func StreamSessionEventsTx(ctx context.Context, tx *sql.Tx, filter AnalyticsFilt
 		rawProviderExpr, maxSessionIdentityFieldBytes,
 		maxSessionIdentityFieldBytes, maxSessionIdentityFieldBytes,
 	)
-	query := fmt.Sprintf(`select
-		timestamp_ms,
+	prefix := "select "
+	if includeRowID {
+		prefix = "select id, "
+	}
+	return fmt.Sprintf(`%stimestamp_ms,
 		case when length(cast(api_key_hash as blob)) <= 128 then api_key_hash end,
 		case when length(cast(session_id as blob)) <= %d then session_id end,
 		%s, %s, coalesce(nullif(resolved_model, ''), %s),
@@ -178,25 +204,31 @@ func StreamSessionEventsTx(ctx context.Context, tx *sql.Tx, filter AnalyticsFilt
 		coalesce(output_tokens, 0), coalesce(reasoning_tokens, 0),
 		coalesce(cached_tokens, 0), coalesce(cache_tokens, 0),
 		coalesce(cache_read_tokens, 0), coalesce(cache_creation_tokens, 0),
-		normalized_cache_read_tokens
-	from usage_events
-	%s and id <= ? order by timestamp_ms, id limit ?`,
+		normalized_cache_read_tokens`,
+		prefix,
 		maxSessionIDBytes, analyticsModel, requestedModel, analyticsModel,
 		boundedProviderSQL, boundedRawProviderSQL, rawProviderOversizedSQL,
 		providerKeySQL, authFileKeySQL, authIndexKeySQL, identityOverCapSQL,
 		maxSessionDisplayFieldBytes, maxSessionDisplayFieldBytes, maxSessionDisplayFieldBytes,
-		maxSessionUserAgentChars, where)
-	rows, err := tx.QueryContext(ctx, query, append(args, watermark, maxSessionWindowRows+1)...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
+		maxSessionUserAgentChars)
+}
 
-	var oversizedIdentityBytes int
-	for count := 0; rows.Next(); count++ {
-		if count == maxSessionWindowRows {
-			return ErrSessionScanBudget
+func scanSessionEventRows(
+	rows *sql.Rows,
+	wantedClientSet map[string]struct{},
+	includeRowID bool,
+	count *int,
+	oversizedIdentityBytes *int,
+	visit func(rowID int64, event SessionEvent) error,
+) (int, error) {
+	scanned := 0
+	for rows.Next() {
+		if *count == maxSessionWindowRows {
+			return scanned, ErrSessionScanBudget
 		}
+		*count++
+		scanned++
+		var rowID int64
 		var event SessionEvent
 		var digest, sessionID sql.NullString
 		var providerKey, authFileKey, authIndexKey string
@@ -204,23 +236,30 @@ func StreamSessionEventsTx(ctx context.Context, tx *sql.Tx, filter AnalyticsFilt
 		var rawCategory, rawUserAgent string
 		var cached, cache int64
 		var normalizedRead sql.NullInt64
-		if err := rows.Scan(&event.TimestampMS, &digest, &sessionID,
+		dests := make([]any, 0, 30)
+		if includeRowID {
+			dests = append(dests, &rowID)
+		}
+		dests = append(dests,
+			&event.TimestampMS, &digest, &sessionID,
 			&event.AnalyticsModel, &event.RequestedModel, &event.BillingModel,
 			&event.Provider, &event.RawProvider, &event.RawProviderOversized,
 			&providerKey, &authFileKey, &authIndexKey, &identityOverCap,
 			&event.AuthFile, &event.AuthIndex, &event.AuthLabel, &event.Account,
 			&rawCategory, &rawUserAgent, &event.ServiceTier, &event.Failed,
 			&event.TotalTokens, &event.InputTokens, &event.OutputTokens, &event.Reasoning,
-			&cached, &cache, &event.CacheRead, &event.CacheCreation, &normalizedRead); err != nil {
-			return err
+			&cached, &cache, &event.CacheRead, &event.CacheCreation, &normalizedRead,
+		)
+		if err := rows.Scan(dests...); err != nil {
+			return scanned, err
 		}
 		if identityOverCap {
-			return ErrSessionScanBudget
+			return scanned, ErrSessionScanBudget
 		}
 		if len(providerKey) > maxSessionDisplayFieldBytes+2 || len(authFileKey) > 512 || len(authIndexKey) > 512 {
-			oversizedIdentityBytes += len(providerKey) + len(authFileKey) + len(authIndexKey)
-			if oversizedIdentityBytes > maxSessionOversizedIdentityBytes {
-				return ErrSessionScanBudget
+			*oversizedIdentityBytes += len(providerKey) + len(authFileKey) + len(authIndexKey)
+			if *oversizedIdentityBytes > maxSessionOversizedIdentityBytes {
+				return scanned, ErrSessionScanBudget
 			}
 		}
 		event.Credential = sessionEventCredentialDigest(providerKey, authFileKey, authIndexKey, event.AuthLabel, event.Account)
@@ -245,11 +284,332 @@ func StreamSessionEventsTx(ctx context.Context, tx *sql.Tx, filter AnalyticsFilt
 			cacheHitLegacy, cacheHitRead = 0, normalizedRead.Int64
 		}
 		event.CacheHitTokens, event.CacheHitInput = usage.CacheHitTotals(event.BillingModel, event.InputTokens, cacheHitLegacy, cacheHitRead, event.CacheCreation)
-		if err := visit(event); err != nil {
+		if err := visit(rowID, event); err != nil {
+			return scanned, err
+		}
+	}
+	return scanned, rows.Err()
+}
+
+// StreamSessionTreeFullRetentionTx discovers all retained transitive descendants
+// of root under the same KeyDigest up to watermark, verifies their full ancestry
+// edges, and streams all retained events for that session tree in ascending
+// (timestamp_ms, id) order.
+func StreamSessionTreeFullRetentionTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	watermark int64,
+	root SessionIdentity,
+	visitEdge func(SessionEdge) error,
+	visitEvent func(SessionEvent) error,
+) error {
+	root = strictSessionIdentity(root.KeyDigest, root.SessionID)
+	if root == (SessionIdentity{}) {
+		return nil
+	}
+	var ancestorIndexed, parentIndexed bool
+	if err := tx.QueryRowContext(ctx, `select
+		exists(select 1 from sqlite_master where type = 'index' and tbl_name = 'usage_events' and name = ?),
+		exists(select 1 from sqlite_master where type = 'index' and tbl_name = 'usage_events' and name = ?)`,
+		sessionAncestorIndex, sessionParentIndex).Scan(&ancestorIndexed, &parentIndexed); err != nil {
+		return err
+	}
+
+	var childrenFallback map[SessionIdentity][]SessionIdentity
+	if !parentIndexed || !ancestorIndexed {
+		var tooLarge bool
+		if err := tx.QueryRowContext(ctx, `select exists(select 1 from usage_events not indexed
+			where id <= ? limit 1 offset ?)`, watermark, maxUnindexedSessionRows).Scan(&tooLarge); err != nil {
+			return err
+		}
+		if tooLarge {
+			return ErrSessionAncestorIndexUnavailable
+		}
+		if !parentIndexed {
+			var err error
+			childrenFallback, err = loadSessionChildrenFallback(ctx, tx, watermark, root.KeyDigest)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	// Step 1: BFS transitive descendant discovery within root.KeyDigest.
+	seen := map[SessionIdentity]struct{}{root: {}}
+	pending := []SessionIdentity{root}
+	treeIDs := []SessionIdentity{root}
+	rowBudget := maxSessionAncestorRows
+	enqueue := func(child SessionIdentity) error {
+		child = strictSessionIdentity(child.KeyDigest, child.SessionID)
+		if child == (SessionIdentity{}) || child.KeyDigest != root.KeyDigest {
+			return nil
+		}
+		if _, ok := seen[child]; ok {
+			return nil
+		}
+		if len(seen) == maxSessionAncestorIdentities {
+			return ErrSessionScanBudget
+		}
+		seen[child] = struct{}{}
+		pending = append(pending, child)
+		treeIDs = append(treeIDs, child)
+		return nil
+	}
+	for len(pending) != 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batch := pending[:min(len(pending), sessionAncestorBatchSize)]
+		pending = pending[len(batch):]
+		if parentIndexed {
+			if err := streamSessionChildrenBatch(ctx, tx, watermark, batch, &rowBudget, enqueue); err != nil {
+				return err
+			}
+			continue
+		}
+		for _, parent := range batch {
+			for _, child := range childrenFallback[parent] {
+				if rowBudget == 0 {
+					return ErrSessionScanBudget
+				}
+				rowBudget--
+				if err := enqueue(child); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	// Step 2: Load complete ancestry edges for all discovered tree nodes so
+	// multi-parent / cross-root / cycle anomalies match window semantics.
+	if err := StreamSessionAncestorEdgesTx(ctx, tx, watermark, treeIDs, visitEdge); err != nil {
+		return err
+	}
+
+	// Step 3: Stream all retained events for treeIDs up to watermark without
+	// buffering unbounded text payloads across multi-batch reads.
+	var count, oversizedIdentityBytes int
+	if !ancestorIndexed {
+		return streamSessionTreeEventsFallback(ctx, tx, watermark, root.KeyDigest, seen, &count, &oversizedIdentityBytes, visitEvent)
+	}
+	// Collect bounded (rowID, timestampMS) headers first (16B/row) for all indexed
+	// trees, sort chronologically, then hydrate full events in small bounded ID chunks
+	// so uncapped model/tier text never drives large sort buffers before byte budgeting.
+	type eventRef struct {
+		rowID       int64
+		timestampMS int64
+	}
+	refs := make([]eventRef, 0, 256)
+	for start := 0; start < len(treeIDs); start += sessionAncestorBatchSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batch := treeIDs[start:min(start+sessionAncestorBatchSize, len(treeIDs))]
+		remaining := maxSessionWindowRows - len(refs)
+		if remaining < 0 {
+			return ErrSessionScanBudget
+		}
+		query := `with targets(key_digest, sid) as (values ` + strings.Repeat(`(?,?),`, len(batch)-1) + `(?,?))
+			select id, timestamp_ms
+			from targets cross join usage_events indexed by ` + sessionAncestorIndex + `
+			where ` + sessionKeySQL + ` = targets.key_digest and ` + sessionIDSQL + ` = targets.sid
+			and ` + sessionIndexPredicateSQL + ` and id <= ? limit ?`
+		args := make([]any, 0, 2*len(batch)+2)
+		for _, id := range batch {
+			args = append(args, id.KeyDigest, id.SessionID)
+		}
+		args = append(args, watermark, remaining+1)
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			if len(refs) == maxSessionWindowRows {
+				rows.Close()
+				return ErrSessionScanBudget
+			}
+			var ref eventRef
+			if err := rows.Scan(&ref.rowID, &ref.timestampMS); err != nil {
+				rows.Close()
+				return err
+			}
+			refs = append(refs, ref)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+	slices.SortFunc(refs, func(a, b eventRef) int {
+		if n := cmp.Compare(a.timestampMS, b.timestampMS); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.rowID, b.rowID)
+	})
+	orderedIDs := make([]int64, len(refs))
+	for i, ref := range refs {
+		orderedIDs[i] = ref.rowID
+	}
+	return streamSessionEventsByIDs(ctx, tx, orderedIDs, &count, &oversizedIdentityBytes, visitEvent)
+}
+
+func streamSessionChildrenBatch(
+	ctx context.Context,
+	tx *sql.Tx,
+	watermark int64,
+	batch []SessionIdentity,
+	rowBudget *int,
+	visit func(SessionIdentity) error,
+) error {
+	query := `with parents(key_digest, pid) as (values ` + strings.Repeat(`(?,?),`, len(batch)-1) + `(?,?))
+		select parents.key_digest, ` + sessionIDSQL + `
+		from parents cross join usage_events indexed by ` + sessionParentIndex + `
+		where ` + sessionKeySQL + ` = parents.key_digest and ` + sessionParentIDSQL + ` = parents.pid
+		and ` + sessionParentIndexPredicateSQL + ` and id <= ? limit ?`
+	args := make([]any, 0, 2*len(batch)+2)
+	for _, id := range batch {
+		args = append(args, id.KeyDigest, id.SessionID)
+	}
+	args = append(args, watermark, *rowBudget+1)
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if *rowBudget == 0 {
+			return ErrSessionScanBudget
+		}
+		*rowBudget--
+		var keyDigest, childID string
+		if err := rows.Scan(&keyDigest, &childID); err != nil {
+			return err
+		}
+		if err := visit(SessionIdentity{KeyDigest: keyDigest, SessionID: childID}); err != nil {
 			return err
 		}
 	}
 	return rows.Err()
+}
+
+func loadSessionChildrenFallback(ctx context.Context, tx *sql.Tx, watermark int64, keyDigest string) (map[SessionIdentity][]SessionIdentity, error) {
+	rows, err := tx.QueryContext(ctx, `select api_key_hash, session_id, parent_session_id
+		from usage_events not indexed where id <= ? and `+sessionParentIndexPredicateSQL, watermark)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	children := make(map[SessionIdentity][]SessionIdentity)
+	for rows.Next() {
+		var rawKey, childID, parentID string
+		if err := rows.Scan(&rawKey, &childID, &parentID); err != nil {
+			return nil, err
+		}
+		child := strictSessionIdentity(rawKey, childID)
+		if child == (SessionIdentity{}) || child.KeyDigest != keyDigest {
+			continue
+		}
+		parent := strictSessionIdentity(child.KeyDigest, parentID)
+		if parent == (SessionIdentity{}) {
+			continue
+		}
+		children[parent] = append(children[parent], child)
+	}
+	return children, rows.Err()
+}
+
+const sessionHydrateChunkSize = 16
+
+func streamSessionEventsByIDs(
+	ctx context.Context,
+	tx *sql.Tx,
+	orderedIDs []int64,
+	count *int,
+	oversizedIdentityBytes *int,
+	visit func(SessionEvent) error,
+) error {
+	// Hydrate in tiny PK micro-chunks without SQLite ORDER BY payload sorting,
+	// then emit strictly in the precomputed chronological header order.
+	for start := 0; start < len(orderedIDs); start += sessionHydrateChunkSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		chunk := orderedIDs[start:min(start+sessionHydrateChunkSize, len(orderedIDs))]
+		query := sessionEventSelectSQL(true) +
+			` from usage_events where id in (` + strings.Repeat(`?,`, len(chunk)-1) + `?)`
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		byID := make(map[int64]SessionEvent, len(chunk))
+		_, scanErr := scanSessionEventRows(rows, nil, true, count, oversizedIdentityBytes, func(rowID int64, event SessionEvent) error {
+			byID[rowID] = event
+			return nil
+		})
+		rows.Close()
+		if scanErr != nil {
+			return scanErr
+		}
+		for _, rowID := range chunk {
+			event, ok := byID[rowID]
+			if !ok {
+				continue
+			}
+			if err := visit(event); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func streamSessionTreeEventsFallback(
+	ctx context.Context,
+	tx *sql.Tx,
+	watermark int64,
+	keyDigest string,
+	seen map[SessionIdentity]struct{},
+	count *int,
+	oversizedIdentityBytes *int,
+	visit func(SessionEvent) error,
+) error {
+	// Filter by keyDigest and tree membership before hydrating metadata so
+	// oversized rows from unrelated keys or sessions cannot fail a valid tree.
+	query := `select id, ` + sessionIDSQL + ` from usage_events not indexed
+		where id <= ? and ` + sessionKeySQL + ` = ? and ` + sessionIndexPredicateSQL + `
+		order by timestamp_ms, id`
+	rows, err := tx.QueryContext(ctx, query, watermark, keyDigest)
+	if err != nil {
+		return err
+	}
+	orderedIDs := make([]int64, 0, 64)
+	for rows.Next() {
+		var rowID int64
+		var sid string
+		if err := rows.Scan(&rowID, &sid); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, ok := seen[SessionIdentity{KeyDigest: keyDigest, SessionID: sid}]; !ok {
+			continue
+		}
+		if len(orderedIDs) == maxSessionWindowRows {
+			rows.Close()
+			return ErrSessionScanBudget
+		}
+		orderedIDs = append(orderedIDs, rowID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	return streamSessionEventsByIDs(ctx, tx, orderedIDs, count, oversizedIdentityBytes, visit)
 }
 
 // StreamSessionAncestorEdgesTx visits each observed declaration for the seeds

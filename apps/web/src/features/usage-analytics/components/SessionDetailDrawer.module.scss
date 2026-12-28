@@ -12,6 +12,22 @@
   white-space: nowrap;
 }
 
+
+.drawerTabsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  width: 100%;
+}
+
+.scopeToggle {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+}
 .heroCard {
   display: flex;
   flex-direction: column;
@@ -166,6 +182,20 @@
   border-radius: var(--app-radius-sm);
   background: var(--surface-subtle);
   color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.retentionNoticeWarn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--data-badge-warning-border);
+  border-radius: var(--app-radius-sm);
+  background: var(--data-badge-warning-bg);
+  color: var(--data-badge-warning-text);
   font-size: 12px;
 }
 

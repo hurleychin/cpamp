@@ -55,6 +55,11 @@ describe('useSessions', () => {
     expect(mocks.detail).toHaveBeenLastCalledWith('manager', 'key-a', { session_ref: 'opaque-tree', section: 'tree', limit: 25 }, expect.any(AbortSignal));
     await act(async () => current.setSection('requests'));
     expect(mocks.detail).toHaveBeenLastCalledWith('manager', 'key-a', { session_ref: 'opaque-tree', section: 'requests', limit: 25 }, expect.any(AbortSignal));
+    await act(async () => current.setDetailScopeMode('full_retention'));
+    expect(mocks.detail).toHaveBeenLastCalledWith('manager', 'key-a', { session_ref: 'opaque-tree', section: 'requests', scope_mode: 'full_retention', limit: 25 }, expect.any(AbortSignal));
+    // Selecting a new session resets detailScopeMode back to window.
+    await act(async () => current.select(row));
+    expect(current.detailScopeMode).toBe('window');
   });
 
   it('keeps same-scope data while refreshing but rejects a late response after an auth change', async () => {
@@ -185,5 +190,26 @@ describe('useSessions', () => {
     expect(current.snapshot?.page).toBe(0);
     expect(current.snapshot?.pages[0].rows[0].ref).toBe('sorted-1');
     expect(current.loading).toBe(false);
+  });
+
+  it('omits scope_mode on default window detail requests and clears cached detail pages on scope switch', async () => {
+    mocks.list.mockResolvedValueOnce(response);
+    mocks.detail
+      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: 'p2' })
+      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'full_retention', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null })
+      .mockResolvedValueOnce({ session: row, section: 'requests', scope_mode: 'window', nodes: [], timeline: [], composition: [], requests: [], next_cursor: null });
+    await act(async () => { renderer = create(<Harness value={usage} />); });
+    await act(async () => current.select(row));
+    expect(mocks.detail).toHaveBeenCalledTimes(1);
+    expect(mocks.detail.mock.calls[0][2]).not.toHaveProperty('scope_mode');
+
+    await act(async () => current.setDetailScopeMode('full_retention'));
+    expect(mocks.detail).toHaveBeenCalledTimes(2);
+    expect(mocks.detail.mock.calls[1][2]).toMatchObject({ scope_mode: 'full_retention' });
+
+    await act(async () => current.setDetailScopeMode('window'));
+    expect(mocks.detail).toHaveBeenCalledTimes(3);
+    expect(mocks.detail.mock.calls[2][2]).not.toHaveProperty('scope_mode');
+    expect(current.detail?.page).toBe(0);
   });
 });

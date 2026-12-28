@@ -74,7 +74,7 @@ func (h *Handler) handleAnalyticsSessionDetail(w http.ResponseWriter, r *http.Re
 	if _, ok := decodeSessionRequest(w, r, &req); !ok {
 		return
 	}
-	result, err := h.App.MonitoringService.AnalyticsSessionDetail(req)
+	result, err := h.App.MonitoringService.AnalyticsSessionDetail(r.Context(), req)
 	if err != nil {
 		writeSessionError(w, err)
 		return

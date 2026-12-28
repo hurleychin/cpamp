@@ -42,7 +42,7 @@ func TestSessionDisplayComparesAgainstOtherKnownSessionsAndKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	snapshot, err := assembleSessionSnapshot(ctx, in, AnalyticsSessionWindow{FromMS: startMS, ToMS: startMS + 60_000}, "recent", time.UTC, [32]byte{})
+	snapshot, err := assembleSessionSnapshot(ctx, in, AnalyticsSessionWindow{FromMS: startMS, ToMS: startMS + 60_000}, 100, "recent", time.UTC, [32]byte{})
 	if err != nil {
 		t.Fatal(err)
 	}

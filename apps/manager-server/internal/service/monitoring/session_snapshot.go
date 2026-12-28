@@ -8,14 +8,18 @@ import (
 	"sync"
 	"time"
 	"weak"
-)
 
+	usageeventrepo "github.com/seakee/cpa-manager-plus/apps/manager-server/internal/repository/usageevent"
+)
 const (
 	sessionSectionTree        = "tree"
 	sessionSectionTimeline    = "timeline"
 	sessionSectionComposition = "composition"
 	sessionSectionRequests    = "requests"
 	sessionSectionList        = "list"
+
+	sessionScopeWindow        = "window"
+	sessionScopeFullRetention = "full_retention"
 
 	sessionSnapshotTTL      = 5 * time.Minute
 	maxSessionSnapshots     = 8
@@ -40,20 +44,47 @@ type sessionRootDetail struct {
 	requests    []AnalyticsSessionRequestRow
 }
 
+type sessionFullRootEntry struct {
+	row      AnalyticsSessionRow
+	detail   sessionRootDetail
+	window   AnalyticsSessionWindow
+	coverage AnalyticsSessionCoverage
+	bytes    int
+	events   int
+}
+
+type sessionFullLookup struct {
+	snapshotID   string
+	rootIndex    int
+	rootIdentity usageeventrepo.SessionIdentity
+	watermark    int64
+	windowToMS   int64
+	loc          *time.Location
+	rowRef       string
+	reconcileKey string
+	label        string
+	redactions   *sessionRedactionMatcher
+}
+
 type sessionCursorPosition struct {
-	section string
-	root    int
-	offset  int
+	section   string
+	scopeMode string
+	root      int
+	offset    int
 }
 
 type sessionSnapshot struct {
-	id      string
-	result  AnalyticsSessionsResponse
-	roots   map[string]int
-	details []sessionRootDetail
-	bytes   int
-	events  int
-
+	id             string
+	result         AnalyticsSessionsResponse
+	roots          map[string]int
+	rootIdentities []usageeventrepo.SessionIdentity
+	details        []sessionRootDetail
+	fullRetention  map[int]*sessionFullRootEntry
+	redactions     *sessionRedactionMatcher
+	watermark      int64
+	loc            *time.Location
+	bytes          int
+	events         int
 	// All fields below are protected by the process cache mutex. Service owns
 	// one manager database scope; equal IDs/tickets cannot cross that boundary.
 	owner     *Service
@@ -146,6 +177,7 @@ func (c *sessionSnapshotCache) publish(owner *Service, s *sessionSnapshot, limit
 	s.expiresAt = now.Add(sessionSnapshotTTL)
 	s.cursors = make(map[string]sessionCursorPosition)
 	s.tickets = make(map[sessionCursorPosition]string)
+	s.fullRetention = make(map[int]*sessionFullRootEntry)
 	c.snapshots[s.id] = s
 	c.bytes += s.bytes
 	c.events += s.events
@@ -224,14 +256,14 @@ func (s *sessionSnapshot) listPage(page int) *AnalyticsSessionsResponse {
 		result.Rows = append(result.Rows, cloneSessionRow(row))
 	}
 	copySessionSummary(&result.Summary)
-	result.NextCursor = s.nextCursor(sessionSectionList, 0, end, total)
+	result.NextCursor = s.nextCursor(sessionSectionList, sessionScopeWindow, 0, end, total)
 	if page > 1 {
-		result.PreviousCursor = s.nextCursor(sessionSectionList, 0, offset-limit, total)
+		result.PreviousCursor = s.nextCursor(sessionSectionList, sessionScopeWindow, 0, offset-limit, total)
 	}
 	return &result
 }
 
-func (c *sessionSnapshotCache) detailPage(owner *Service, req AnalyticsSessionDetailRequest, limit int) (*AnalyticsSessionDetailResponse, error) {
+func (c *sessionSnapshotCache) detailPage(owner *Service, req AnalyticsSessionDetailRequest, scopeMode string, limit int) (*AnalyticsSessionDetailResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.authorizedSnapshot(owner, req.SessionRef)
@@ -242,25 +274,154 @@ func (c *sessionSnapshotCache) detailPage(owner *Service, req AnalyticsSessionDe
 	if !found {
 		return nil, ErrSessionExpired
 	}
-	offset := 0
-	if req.Cursor != nil {
-		if len(*req.Cursor) != 2*sessionTokenLength+1 {
-			return nil, ErrSessionExpired
+	offset, err := s.resolveDetailOffset(req.Cursor, req.Section, scopeMode, root)
+	if err != nil {
+		return nil, err
+	}
+	window := s.result.Window
+	coverage := s.result.Coverage
+	return s.buildDetailResponse(req.Section, scopeMode, root, offset, limit, s.result.Rows[root], s.details[root], &window, &coverage), nil
+}
+
+func (c *sessionSnapshotCache) detailPageOrLookupFull(owner *Service, req AnalyticsSessionDetailRequest, limit int) (*AnalyticsSessionDetailResponse, sessionFullLookup, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.authorizedSnapshot(owner, req.SessionRef)
+	if s == nil {
+		return nil, sessionFullLookup{}, ErrSessionExpired
+	}
+	root, found := s.roots[req.SessionRef]
+	if !found || root < 0 || root >= len(s.rootIdentities) {
+		return nil, sessionFullLookup{}, ErrSessionExpired
+	}
+	offset, err := s.resolveDetailOffset(req.Cursor, req.Section, sessionScopeFullRetention, root)
+	if err != nil {
+		return nil, sessionFullLookup{}, err
+	}
+	if cached := s.fullRetention[root]; cached != nil {
+		window := cached.window
+		coverage := cached.coverage
+		return s.buildDetailResponse(req.Section, sessionScopeFullRetention, root, offset, limit, cached.row, cached.detail, &window, &coverage), sessionFullLookup{}, nil
+	}
+	row := s.result.Rows[root]
+	return nil, sessionFullLookup{
+		snapshotID:   s.id,
+		rootIndex:    root,
+		rootIdentity: s.rootIdentities[root],
+		watermark:    s.watermark,
+		windowToMS:   s.result.Window.ToMS,
+		loc:          s.loc,
+		rowRef:       row.Ref,
+		reconcileKey: row.ReconcileKey,
+		label:        row.Label,
+		redactions:   s.redactions,
+	}, nil
+}
+
+func (c *sessionSnapshotCache) storeFullRetentionAndPage(
+	owner *Service,
+	req AnalyticsSessionDetailRequest,
+	root int,
+	entry *sessionFullRootEntry,
+	limit int,
+) (*AnalyticsSessionDetailResponse, error) {
+	if entry.bytes > maxSessionSnapshotBytes || entry.events > maxSessionCacheEvents {
+		return nil, ErrSessionQueryBudget
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.authorizedSnapshot(owner, req.SessionRef)
+	if s == nil {
+		return nil, ErrSessionExpired
+	}
+	resolvedRoot, found := s.roots[req.SessionRef]
+	if !found || resolvedRoot != root {
+		return nil, ErrSessionExpired
+	}
+	offset, err := s.resolveDetailOffset(req.Cursor, req.Section, sessionScopeFullRetention, root)
+	if err != nil {
+		return nil, err
+	}
+	if existing := s.fullRetention[root]; existing != nil {
+		window := existing.window
+		coverage := existing.coverage
+		return s.buildDetailResponse(req.Section, sessionScopeFullRetention, root, offset, limit, existing.row, existing.detail, &window, &coverage), nil
+	}
+	if s.bytes+entry.bytes > maxSessionSnapshotBytes || s.events+entry.events > maxSessionCacheEvents {
+		return nil, ErrSessionQueryBudget
+	}
+	for (c.bytes+entry.bytes > maxSessionCacheBytes || c.events+entry.events > maxSessionCacheEvents) && len(c.snapshots) > 1 {
+		var oldest *sessionSnapshot
+		for _, candidate := range c.snapshots {
+			if candidate == s {
+				continue
+			}
+			if oldest == nil || candidate.expiresAt.Before(oldest.expiresAt) {
+				oldest = candidate
+			}
 		}
-		position, found := s.cursors[*req.Cursor]
-		if !found || position.root != root || position.section != req.Section {
-			return nil, ErrSessionExpired
+		if oldest == nil {
+			break
 		}
-		offset = position.offset
+		c.evict(oldest.id)
+	}
+	if c.bytes+entry.bytes > maxSessionCacheBytes || c.events+entry.events > maxSessionCacheEvents {
+		return nil, ErrSessionQueryBudget
+	}
+	s.fullRetention[root] = entry
+	s.bytes += entry.bytes
+	s.events += entry.events
+	c.bytes += entry.bytes
+	c.events += entry.events
+	window := entry.window
+	coverage := entry.coverage
+	return s.buildDetailResponse(req.Section, sessionScopeFullRetention, root, offset, limit, entry.row, entry.detail, &window, &coverage), nil
+}
+
+func (s *sessionSnapshot) resolveDetailOffset(cursor *string, section, scopeMode string, root int) (int, error) {
+	if cursor == nil {
+		return 0, nil
+	}
+	if len(*cursor) != 2*sessionTokenLength+1 {
+		return 0, ErrSessionExpired
+	}
+	position, found := s.cursors[*cursor]
+	if !found || position.root != root || position.section != section || position.scopeMode != scopeMode {
+		return 0, ErrSessionExpired
+	}
+	return position.offset, nil
+}
+
+func (s *sessionSnapshot) buildDetailResponse(
+	section string,
+	scopeMode string,
+	root int,
+	offset int,
+	limit int,
+	row AnalyticsSessionRow,
+	detail sessionRootDetail,
+	window *AnalyticsSessionWindow,
+	coverage *AnalyticsSessionCoverage,
+) *AnalyticsSessionDetailResponse {
+	var windowCopy *AnalyticsSessionWindow
+	if window != nil {
+		w := *window
+		windowCopy = &w
+	}
+	var coverageCopy *AnalyticsSessionCoverage
+	if coverage != nil {
+		cv := *coverage
+		cv.RetentionStartMS = cloneSessionPointer(coverage.RetentionStartMS)
+		coverageCopy = &cv
 	}
 	result := &AnalyticsSessionDetailResponse{
-		Session: cloneSessionRow(s.result.Rows[root]), Section: req.Section,
+		Session: cloneSessionRow(row), Section: section, ScopeMode: scopeMode,
+		Window: windowCopy, Coverage: coverageCopy,
 		Nodes: []AnalyticsSessionNode{}, Timeline: []AnalyticsSessionTimelineRow{},
 		Composition: []AnalyticsSessionCompositionRow{}, Requests: []AnalyticsSessionRequestRow{},
 	}
-	detail := s.details[root]
 	var end, total int
-	switch req.Section {
+	switch section {
 	case sessionSectionTree:
 		total = len(detail.nodes)
 		end = min(offset+limit, total)
@@ -296,15 +457,15 @@ func (c *sessionSnapshotCache) detailPage(owner *Service, req AnalyticsSessionDe
 		}
 	}
 	result.Total = total
-	result.NextCursor = s.nextCursor(req.Section, root, end, total)
-	return result, nil
+	result.NextCursor = s.nextCursor(section, scopeMode, root, end, total)
+	return result
 }
 
-func (s *sessionSnapshot) nextCursor(section string, root, offset, total int) *string {
+func (s *sessionSnapshot) nextCursor(section, scopeMode string, root, offset, total int) *string {
 	if offset >= total {
 		return nil
 	}
-	position := sessionCursorPosition{section: section, root: root, offset: offset}
+	position := sessionCursorPosition{section: section, scopeMode: scopeMode, root: root, offset: offset}
 	if existing := s.tickets[position]; existing != "" {
 		return &existing
 	}

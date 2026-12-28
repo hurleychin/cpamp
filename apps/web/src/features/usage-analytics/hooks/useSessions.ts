@@ -1,14 +1,29 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useRequestMonitoringAvailability } from '@/hooks/useRequestMonitoringAvailability';
 import { useIsRouteActive } from '@/router/routeActivity';
-import { monitoringAnalyticsApi, type AnalyticsSessionDetailResponse, type AnalyticsSessionRow, type AnalyticsSessionSection, type AnalyticsSessionsResponse, type UsageServiceApiError } from '@/services/api/usageService';
+import {
+  monitoringAnalyticsApi,
+  type AnalyticsSessionDetailResponse,
+  type AnalyticsSessionDetailScopeMode,
+  type AnalyticsSessionRow,
+  type AnalyticsSessionSection,
+  type AnalyticsSessionsResponse,
+  type UsageServiceApiError,
+} from '@/services/api/usageService';
 import { trackSwrActivity } from '@/services/cache/swrCache';
 import { useAuthStore } from '@/stores';
 import { buildUsageAnalyticsTelemetryFilters, getUsagePresentationRangeScopeKey } from '../model/filters';
 import type { UseUsageAnalyticsReturn } from './useUsageAnalytics';
 
 type Scope = Readonly<{ key: string }>;
-type DetailScope = Readonly<{ scope: Scope; ref: string | undefined; selection: string | undefined; section: AnalyticsSessionSection; revision: number }>;
+type DetailScope = Readonly<{
+  scope: Scope;
+  ref: string | undefined;
+  selection: string | undefined;
+  section: AnalyticsSessionSection;
+  scopeMode: AnalyticsSessionDetailScopeMode;
+  revision: number;
+}>;
 type Snapshot = { scope: Scope; sort: 'recent' | 'cost' | 'requests'; pageSize: number; pages: Record<number, AnalyticsSessionsResponse>; page: number };
 type Detail = { scope: DetailScope; section: AnalyticsSessionSection; pages: AnalyticsSessionDetailResponse[]; page: number };
 export type SessionFailure = 'unavailable' | 'preparing' | 'budget' | 'expired' | 'other';
@@ -22,6 +37,8 @@ export interface SessionsState {
   row: AnalyticsSessionRow | null;
   section: AnalyticsSessionSection;
   setSection: (value: AnalyticsSessionSection) => void;
+  detailScopeMode: AnalyticsSessionDetailScopeMode;
+  setDetailScopeMode: (value: AnalyticsSessionDetailScopeMode) => void;
   detail: Detail | null;
   failure: SessionFailure | null;
   detailFailure: SessionFailure | null;
@@ -55,6 +72,7 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [selected, setSelected] = useState<{ scope: Scope; row: AnalyticsSessionRow } | null>(null);
   const [section, setSection] = useState<AnalyticsSessionSection>('tree');
+  const [detailScopeMode, setDetailScopeMode] = useState<AnalyticsSessionDetailScopeMode>('window');
   const [detail, setDetail] = useState<Detail | null>(null);
   const filters = useMemo(() => buildUsageAnalyticsTelemetryFilters(usage.filters, usage.credentialDisplayContext), [usage.filters, usage.credentialDisplayContext]);
   const filterJson = JSON.stringify(filters);
@@ -68,8 +86,17 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
   const row = selected?.scope === scope && current ? selected.row : null;
   const sessionRef = row?.ref;
   const selection = row?.reconcile_key || sessionRef;
-  const detailScope = useMemo(() => ({ scope, ref: sessionRef, selection, section, revision: detailRevision }), [scope, sessionRef, selection, section, detailRevision]);
-  const visibleDetail = detail?.scope.scope === scope && detail.scope.selection === selection && detail.section === section ? detail : null;
+  const detailScope = useMemo(
+    () => ({ scope, ref: sessionRef, selection, section, scopeMode: detailScopeMode, revision: detailRevision }),
+    [scope, sessionRef, selection, section, detailScopeMode, detailRevision]
+  );
+  const visibleDetail =
+    detail?.scope.scope === scope &&
+    detail.scope.selection === selection &&
+    detail.section === section &&
+    detail.scope.scopeMode === detailScopeMode
+      ? detail
+      : null;
   const fromMs = usage.bounds?.fromMs;
   const toMs = usage.bounds?.toMs;
   const refreshNonce = usage.sessionsRefreshNonce;
@@ -81,6 +108,7 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     setPreviousScope(scope);
     setSnapshot(null);
     setSelected(null);
+    setDetailScopeMode('window');
     setDetail(null);
     setListStatus(null);
     setDetailStatus(null);
@@ -107,6 +135,7 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     detailController.current?.abort();
     setSnapshot(null);
     setSelected(null);
+    setDetailScopeMode('window');
     setDetail(null);
   }, []);
   useEffect(() => () => { pageController.current?.abort(); }, [requestIdentity]);
@@ -148,7 +177,21 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     if (!active || !sessionRef) return;
     const controller = new AbortController();
     let live = true;
-    void trackSwrActivity(monitoringAnalyticsApi.getAnalyticsSessionDetail(serviceBase, managementKey, { session_ref: sessionRef, section, limit: 25 }, controller.signal))
+    void trackSwrActivity(
+      monitoringAnalyticsApi.getAnalyticsSessionDetail(
+        serviceBase,
+        managementKey,
+        {
+          session_ref: sessionRef,
+          section,
+          limit: 25,
+          ...(detailScopeMode === 'full_retention'
+            ? { scope_mode: 'full_retention' as const }
+            : {}),
+        },
+        controller.signal
+      )
+    )
       .then((response) => {
         if (!live || currentDetailScope.current !== detailScope) return;
         setDetail({ scope: detailScope, section, pages: [response], page: 0 });
@@ -166,7 +209,7 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
         }
       });
     return () => { live = false; controller.abort(); };
-  }, [active, serviceBase, managementKey, detailScope, sessionRef, section, revokeSnapshot]);
+  }, [active, serviceBase, managementKey, detailScope, sessionRef, section, detailScopeMode, revokeSnapshot]);
 
   const movePage = useCallback((next: number) => {
     if (!current || loading || current.sort !== sort || current.pageSize !== pageSize || next < 0 || Math.abs(next - current.page) !== 1) return;
@@ -193,6 +236,7 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
         setListStatus({ key: identity, failure: classify(error) });
       });
   }, [serviceBase, managementKey, current, loading, sort, pageSize, requestIdentity, revokeSnapshot]);
+
   const moveDetailPage = useCallback((next: number) => {
     if (!visibleDetail || !row || visibleDetail.scope.ref !== row.ref || detailLoading || next < 0 || Math.abs(next - visibleDetail.page) !== 1) return;
     if (visibleDetail.pages[next]) { setDetail({ ...visibleDetail, page: next }); return; }
@@ -203,7 +247,22 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
     detailController.current = controller;
     setDetailStatus({ key: detailScope, failure: null, pending: true });
     const stillCurrent = () => !controller.signal.aborted && currentDetailScope.current === detailScope;
-    void trackSwrActivity(monitoringAnalyticsApi.getAnalyticsSessionDetail(serviceBase, managementKey, { session_ref: row.ref, section, cursor, limit: 25 }, controller.signal))
+    void trackSwrActivity(
+      monitoringAnalyticsApi.getAnalyticsSessionDetail(
+        serviceBase,
+        managementKey,
+        {
+          session_ref: row.ref,
+          section,
+          cursor,
+          limit: 25,
+          ...(detailScopeMode === 'full_retention'
+            ? { scope_mode: 'full_retention' as const }
+            : {}),
+        },
+        controller.signal
+      )
+    )
       .then((response) => {
         if (!stillCurrent()) return;
         setDetail((previous) => previous === visibleDetail ? { ...visibleDetail, pages: [...visibleDetail.pages, response], page: next } : previous);
@@ -220,18 +279,33 @@ export function useSessions(usage: UseUsageAnalyticsReturn): SessionsState {
           setDetailStatus({ key: detailScope, failure: classify(error) });
         }
       });
-  }, [serviceBase, managementKey, visibleDetail, row, section, detailLoading, detailScope, revokeSnapshot]);
-  return { sort, setSort, pageSize, setPageSize, snapshot: current, row, section, setSection, detail: visibleDetail, failure, detailFailure, loading, detailLoading, movePage, moveDetailPage,
+  }, [serviceBase, managementKey, visibleDetail, row, section, detailScopeMode, detailLoading, detailScope, revokeSnapshot]);
+
+  const changeDetailScopeMode = useCallback((next: AnalyticsSessionDetailScopeMode) => {
+    if (next === detailScopeMode) return;
+    detailController.current?.abort();
+    setDetail(null);
+    setDetailStatus(null);
+    setDetailScopeMode(next);
+  }, [detailScopeMode]);
+
+  return {
+    sort, setSort, pageSize, setPageSize, snapshot: current, row, section, setSection,
+    detailScopeMode, setDetailScopeMode: changeDetailScopeMode,
+    detail: visibleDetail, failure, detailFailure, loading, detailLoading, movePage, moveDetailPage,
     select: (value: AnalyticsSessionRow | null) => {
       if (value && loading) return;
       const hasChildren = Boolean(value && (value.child_count > 0 || value.inclusive.requests > value.own.requests));
       setSelected(value ? { scope, row: value } : null);
+      setDetailScopeMode('window');
       setSection(hasChildren ? 'tree' : 'requests');
       setDetail(null);
+      setDetailStatus(null);
     },
     retry: () => setRevision((value) => value + 1),
     retryDetail: () => {
       if (detailFailure === 'expired') setRevision((value) => value + 1);
       else setDetailRevision((value) => value + 1);
-    } };
+    },
+  };
 }

@@ -85,8 +85,10 @@ const makeState = (composition: AnalyticsSessionCompositionRow[]): SessionsState
     row,
     section: 'composition',
     setSection: vi.fn(),
+    detailScopeMode: 'window',
+    setDetailScopeMode: vi.fn(),
     detail: {
-      scope: { scope, ref: row.ref, selection: row.reconcile_key, section: 'composition', revision: 0 },
+      scope: { scope, ref: row.ref, selection: row.reconcile_key, section: 'composition', scopeMode: 'window', revision: 0 },
       section: 'composition',
       pages: [detailPage],
       page: 0,
@@ -206,5 +208,121 @@ describe('SessionDetailDrawer concrete credential composition', () => {
 
     const row6 = renderer.root.findByProps({ 'data-testid': 'composition-credential-row-6' });
     expect(getText(row6)).toContain('—');
+  });
+});
+
+describe('SessionDetailDrawer full_retention scope toggle', () => {
+  it('switches to full_retention totals and renders truncation notice when archived', () => {
+    const setDetailScopeMode = vi.fn();
+    const windowRow = makeSessionRow();
+    const fullRow: AnalyticsSessionRow = {
+      ...windowRow,
+      first_ms: 1797100000000,
+      last_ms: 1797250000000,
+      child_count: 3,
+      inclusive: {
+        ...windowRow.inclusive,
+        requests: 912,
+        cost_usd: 2.45,
+        priced_requests: 912,
+      },
+    };
+    const detailPage: AnalyticsSessionDetailResponse = {
+      session: fullRow,
+      section: 'tree',
+      scope_mode: 'full_retention',
+      window: { from_ms: fullRow.first_ms, to_ms: fullRow.last_ms },
+      coverage: {
+        retained_requests: 912,
+        attributed_requests: 912,
+        is_truncated_by_retention: true,
+        retention_start_ms: 1797000000000,
+      },
+      total: 4,
+      nodes: [],
+      timeline: [],
+      composition: [],
+      requests: [],
+      next_cursor: null,
+    };
+    const scope = { key: 'test' } as const;
+    const state: SessionsState = {
+      ...makeState([]),
+      row: windowRow,
+      section: 'tree',
+      detailScopeMode: 'full_retention',
+      setDetailScopeMode,
+      detail: {
+        scope: { scope, ref: windowRow.ref, selection: windowRow.reconcile_key, section: 'tree', scopeMode: 'full_retention', revision: 0 },
+        section: 'tree',
+        pages: [detailPage],
+        page: 0,
+      },
+    };
+
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<SessionDetailDrawer state={state} />);
+    });
+
+    const toggle = renderer.root.findByProps({ 'data-testid': 'session-detail-scope-toggle' });
+    expect(getText(toggle)).toContain('usage_analytics.sessions_scope_window');
+    expect(getText(toggle)).toContain('usage_analytics.sessions_scope_full_retention');
+    const buttons = toggle.findAllByType('button');
+    act(() => {
+      buttons[0].props.onClick();
+    });
+    expect(setDetailScopeMode).toHaveBeenCalledWith('window');
+
+    const drawer = renderer.root.findByProps({ 'data-testid': 'session-detail-drawer' });
+    expect(getText(drawer)).toContain('912');
+    const notice = renderer.root.findByProps({ 'data-testid': 'session-detail-retention-notice' });
+    expect(getText(notice)).toContain('usage_analytics.sessions_full_retention_truncated_note');
+  });
+
+  it('hides the scope toggle on baseline responses without scope_mode and hides window KPIs while full_retention is pending', () => {
+    const windowRow = makeSessionRow();
+    const scope = { key: 'test' } as const;
+    const baselinePage: AnalyticsSessionDetailResponse = {
+      session: windowRow,
+      section: 'tree',
+      total: 1,
+      nodes: [],
+      timeline: [],
+      composition: [],
+      requests: [],
+      next_cursor: null,
+    };
+    const baselineState: SessionsState = {
+      ...makeState([]),
+      row: windowRow,
+      section: 'tree',
+      detailScopeMode: 'window',
+      detail: {
+        scope: { scope, ref: windowRow.ref, selection: windowRow.reconcile_key, section: 'tree', scopeMode: 'window', revision: 0 },
+        section: 'tree',
+        pages: [baselinePage],
+        page: 0,
+      },
+    };
+
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<SessionDetailDrawer state={baselineState} />);
+    });
+    expect(renderer.root.findAllByProps({ 'data-testid': 'session-detail-scope-toggle' })).toHaveLength(0);
+
+    const pendingFullState: SessionsState = {
+      ...baselineState,
+      detailScopeMode: 'full_retention',
+      detailLoading: true,
+      detail: null,
+    };
+    act(() => {
+      renderer.update(<SessionDetailDrawer state={pendingFullState} />);
+    });
+    const drawer = renderer.root.findByProps({ 'data-testid': 'session-detail-drawer' });
+    expect(getText(drawer)).not.toContain(String(windowRow.inclusive.requests));
+    expect(getText(drawer)).toContain('usage_analytics.sessions_loading');
   });
 });

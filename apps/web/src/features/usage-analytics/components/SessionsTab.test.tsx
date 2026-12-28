@@ -122,6 +122,8 @@ const makeState = (rows: AnalyticsSessionRow[], select = vi.fn()): SessionsState
     select,
     section: 'tree',
     setSection: vi.fn(),
+    detailScopeMode: 'window',
+    setDetailScopeMode: vi.fn(),
     detail: null,
     detailLoading: false,
     detailFailure: null,

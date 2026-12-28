@@ -226,20 +226,117 @@ func sessionDisplaySafe(value string) bool {
 	}
 	return true
 }
+// sessionRedactionMatcher stores keyed HMAC digests of lowercase session IDs
+// (never raw session ID strings) so full-retention detail preserves every
+// redaction made by its originating window snapshot without retaining raw IDs.
+type sessionRedactionMatcher struct {
+	key           [32]byte
+	ids           map[[16]byte]struct{}
+	prefixLengths map[[16]byte][]int
+	shortLengths  [sessionDisplayPrefix]bool
+	bytes         int
+}
+
+func newSessionRedactionMatcher(graph *sessionGraph, key [32]byte) *sessionRedactionMatcher {
+	m := &sessionRedactionMatcher{
+		key:           key,
+		ids:           make(map[[16]byte]struct{}),
+		prefixLengths: make(map[[16]byte][]int),
+	}
+	for identity := range graph.nodes {
+		id := strings.ToLower(strings.TrimSpace(identity.SessionID))
+		if len(id) == 0 || len(id) > maxSessionDisplayBytes {
+			continue
+		}
+		digest := sessionRedactionDigest(&m.key, id)
+		if _, seen := m.ids[digest]; seen {
+			continue
+		}
+		m.ids[digest] = struct{}{}
+		m.bytes += 48
+		if len(id) >= sessionDisplayPrefix {
+			prefix := sessionRedactionDigest(&m.key, id[:sessionDisplayPrefix])
+			if !slices.Contains(m.prefixLengths[prefix], len(id)) {
+				m.prefixLengths[prefix] = append(m.prefixLengths[prefix], len(id))
+				m.bytes += 16
+			}
+		} else {
+			m.shortLengths[len(id)] = true
+		}
+	}
+	for _, lengths := range m.prefixLengths {
+		slices.Sort(lengths)
+	}
+	return m
+}
+
+func sessionRedactionDigest(key *[32]byte, value string) [16]byte {
+	mac := hmac.New(sha256.New, key[:])
+	_, _ = mac.Write([]byte(value))
+	var full [sha256.Size]byte
+	mac.Sum(full[:0])
+	var out [16]byte
+	copy(out[:], full[:16])
+	return out
+}
+
+func (m *sessionRedactionMatcher) matches(value string, remaining *int) (bool, error) {
+	if m == nil || len(m.ids) == 0 {
+		return false, nil
+	}
+	if _, exact := m.ids[sessionRedactionDigest(&m.key, value)]; exact {
+		return true, nil
+	}
+	for length, present := range m.shortLengths {
+		if !present {
+			continue
+		}
+		for start := range len(value) - length + 1 {
+			if *remaining == 0 {
+				return false, ErrSessionQueryBudget
+			}
+			*remaining--
+			if _, embedded := m.ids[sessionRedactionDigest(&m.key, value[start:start+length])]; embedded {
+				return true, nil
+			}
+		}
+	}
+	for start := range len(value) - sessionDisplayPrefix + 1 {
+		prefix := sessionRedactionDigest(&m.key, value[start:start+sessionDisplayPrefix])
+		for _, length := range m.prefixLengths[prefix] {
+			if start+length > len(value) {
+				break
+			}
+			if *remaining == 0 {
+				return false, ErrSessionQueryBudget
+			}
+			*remaining--
+			if _, embedded := m.ids[sessionRedactionDigest(&m.key, value[start:start+length])]; embedded {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // sessionDisplayProjection is built from the complete bounded graph, including
 // edge-only and unresolved nodes. Never retain it in the snapshot cache.
 type sessionDisplayProjection struct {
 	ids          map[string]struct{}
 	lengths      map[string][]int
 	shortLengths [sessionDisplayPrefix]bool
+	inherited    *sessionRedactionMatcher
 	labels       map[string]string
 	remaining    int
 }
 
-func newSessionDisplayProjection(graph *sessionGraph) *sessionDisplayProjection {
+func newSessionDisplayProjection(graph *sessionGraph, inherited ...*sessionRedactionMatcher) *sessionDisplayProjection {
 	p := &sessionDisplayProjection{
 		ids: make(map[string]struct{}), lengths: make(map[string][]int),
 		labels: make(map[string]string), remaining: maxSessionDisplayProbes,
+	}
+	if len(inherited) > 0 {
+		p.inherited = inherited[0]
 	}
 	for identity := range graph.nodes {
 		id := strings.ToLower(strings.TrimSpace(identity.SessionID))
@@ -307,6 +404,16 @@ func (p *sessionDisplayProjection) label(candidate string) (string, error) {
 			}
 		}
 	}
+	if p.inherited != nil {
+		matched, err := p.inherited.matches(value, &p.remaining)
+		if err != nil {
+			return "", err
+		}
+		if matched {
+			p.labels[candidate] = ""
+			return "", nil
+		}
+	}
 	p.labels[candidate] = candidate
 	return candidate, nil
 }
@@ -372,7 +479,7 @@ func sessionReconcileKey(secret *[32]byte, id usageeventrepo.SessionIdentity) st
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(sum[:0]))
 }
 
-func assembleSessionSnapshot(ctx context.Context, in *sessionInput, window AnalyticsSessionWindow, sort string, loc *time.Location, reconcileSecret [32]byte) (*sessionSnapshot, error) {
+func assembleSessionSnapshot(ctx context.Context, in *sessionInput, window AnalyticsSessionWindow, watermark int64, sort string, loc *time.Location, reconcileSecret [32]byte) (*sessionSnapshot, error) {
 	order, err := in.graph.resolve(ctx, in.events)
 	if err != nil {
 		return nil, err
@@ -506,6 +613,7 @@ func assembleSessionSnapshot(ctx context.Context, in *sessionInput, window Analy
 		return compareSessionIdentity(a.root.identity, b.root.identity)
 	})
 	attributed := rootMetrics.requests + childMetrics.requests
+	windowRedactions := newSessionRedactionMatcher(&in.graph, reconcileSecret)
 	snapshot := &sessionSnapshot{
 		id: newSessionToken(),
 		result: AnalyticsSessionsResponse{
@@ -520,10 +628,14 @@ func assembleSessionSnapshot(ctx context.Context, in *sessionInput, window Analy
 			},
 			Rows: make([]AnalyticsSessionRow, 0, len(ranked)), Total: len(ranked),
 		},
-		roots:   make(map[string]int, len(ranked)),
-		details: make([]sessionRootDetail, 0, len(ranked)),
-		bytes:   1024,
-		events:  int(attributed),
+		roots:          make(map[string]int, len(ranked)),
+		rootIdentities: make([]usageeventrepo.SessionIdentity, 0, len(ranked)),
+		details:        make([]sessionRootDetail, 0, len(ranked)),
+		redactions:     windowRedactions,
+		watermark:      watermark,
+		loc:            loc,
+		bytes:          1024 + windowRedactions.bytes,
+		events:         int(attributed),
 	}
 	for i, root := range ranked {
 		if err := ctx.Err(); err != nil {
@@ -563,13 +675,39 @@ func orderSessionTreeDFS(root *sessionNode, nodes []*sessionNode) []*sessionNode
 }
 
 func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuilder, index int, loc *time.Location, reconcileKey string) error {
-	window := s.result.Window
+	label := fmt.Sprintf("Session %d", index+1)
+	row, detail, deltaBytes, err := buildSessionRootDetail(ctx, s.id, root, label, reconcileKey, "", s.result.Window, loc, s.bytes)
+	if err != nil {
+		return err
+	}
+	s.bytes += deltaBytes
+	s.roots[row.Ref] = index
+	s.rootIdentities = append(s.rootIdentities, root.root.identity)
+	s.result.Rows = append(s.result.Rows, row)
+	s.details = append(s.details, detail)
+	return nil
+}
+
+func buildSessionRootDetail(
+	ctx context.Context,
+	snapshotID string,
+	root *sessionRootBuilder,
+	label string,
+	reconcileKey string,
+	fixedRootRef string,
+	window AnalyticsSessionWindow,
+	loc *time.Location,
+	baseBytes int,
+) (AnalyticsSessionRow, sessionRootDetail, int, error) {
 	// Order nodes deterministically in DFS pre-order so children stay grouped directly under their parent.
 	slices.Reverse(root.nodes)
 	root.nodes = orderSessionTreeDFS(root.root, root.nodes)
-	label := fmt.Sprintf("Session %d", index+1)
 	for _, node := range root.nodes {
-		node.ref = s.id + "." + newSessionToken()
+		if node == root.root && fixedRootRef != "" {
+			node.ref = fixedRootRef
+		} else {
+			node.ref = snapshotID + "." + newSessionToken()
+		}
 	}
 	row := AnalyticsSessionRow{
 		Ref: root.root.ref, ReconcileKey: reconcileKey, Label: label, FirstMS: root.first, LastMS: root.last, ChildCount: len(root.nodes) - 1,
@@ -578,12 +716,12 @@ func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuild
 	}
 	// Reserve for the retained DTOs, maps and every possible pagination
 	// cursor before publishing. Labels and payloads are bounded independently.
-	s.bytes += 1024 + len(reconcileKey) + len(root.nodes)*576 + len(root.evidence)*640
+	deltaBytes := 1024 + len(reconcileKey) + len(root.nodes)*576 + len(root.evidence)*640
 	for _, modelName := range row.Models {
-		s.bytes += len(modelName) + 32
+		deltaBytes += len(modelName) + 32
 	}
-	if s.bytes > maxSessionSnapshotBytes {
-		return ErrSessionQueryBudget
+	if baseBytes+deltaBytes > maxSessionSnapshotBytes {
+		return AnalyticsSessionRow{}, sessionRootDetail{}, 0, ErrSessionQueryBudget
 	}
 	detail := sessionRootDetail{
 		nodes:    make([]AnalyticsSessionNode, 0, len(root.nodes)),
@@ -613,9 +751,9 @@ func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuild
 	// credential grouping keys are never stored in the page cache.
 	for i, e := range root.evidence {
 		if err := ctx.Err(); err != nil {
-			return err
+			return AnalyticsSessionRow{}, sessionRootDetail{}, 0, err
 		}
-		s.bytes += len(e.model) + len(e.provider)
+		deltaBytes += len(e.model) + len(e.provider)
 		from, to := sessionTimelineBucket(e.timestamp, bucketMS, window, loc)
 		key := bucket{from, to}
 		value := buckets[key]
@@ -661,12 +799,12 @@ func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuild
 			CostUSD: eventMetrics.CostUSD, CacheHitRate: eventMetrics.CacheHitRate,
 		}
 	}
-	s.bytes += 384 * (len(buckets) + len(models) + len(credentials))
+	deltaBytes += 384 * (len(buckets) + len(models) + len(credentials))
 	for _, meta := range credentialMeta {
-		s.bytes += len(meta.provider) + len(meta.authFile) + len(meta.authIndex) + len(meta.authLabel) + len(meta.account)
+		deltaBytes += len(meta.provider) + len(meta.authFile) + len(meta.authIndex) + len(meta.authLabel) + len(meta.account)
 	}
-	if s.bytes > maxSessionSnapshotBytes {
-		return ErrSessionQueryBudget
+	if baseBytes+deltaBytes > maxSessionSnapshotBytes {
+		return AnalyticsSessionRow{}, sessionRootDetail{}, 0, ErrSessionQueryBudget
 	}
 	for key, totals := range buckets {
 		detail.timeline = append(detail.timeline, AnalyticsSessionTimelineRow{FromMS: key.from, ToMS: key.to, Metrics: totals.metrics()})
@@ -679,10 +817,152 @@ func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuild
 	})
 	detail.composition = appendSessionComposition(detail.composition, "model", models, nil)
 	detail.composition = appendSessionComposition(detail.composition, "credential", credentials, credentialMeta)
-	s.roots[row.Ref] = index
-	s.result.Rows = append(s.result.Rows, row)
-	s.details = append(s.details, detail)
-	return nil
+	return row, detail, deltaBytes, nil
+}
+
+func assembleFullRetentionRootEntry(
+	ctx context.Context,
+	in *sessionInput,
+	lookup sessionFullLookup,
+	retentionStartMS *int64,
+) (*sessionFullRootEntry, error) {
+	order, err := in.graph.resolve(ctx, in.events)
+	if err != nil {
+		return nil, err
+	}
+	display := newSessionDisplayProjection(&in.graph, lookup.redactions)
+	var rootBuilder *sessionRootBuilder
+	var attributed int64
+	for _, event := range in.events {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		node := event.node
+		if node == nil || node.root == nil || node.root.identity != lookup.rootIdentity {
+			continue
+		}
+		event.model, err = display.label(event.model)
+		if err != nil {
+			return nil, err
+		}
+		if event.rawProviderOversized {
+			event.provider = ""
+		} else {
+			if event.rawProvider != "" {
+				safeRaw, rawErr := display.label(event.rawProvider)
+				if rawErr != nil {
+					return nil, rawErr
+				}
+				if safeRaw == "" {
+					event.provider = ""
+				}
+			}
+			if event.provider != "" {
+				event.provider, err = display.label(event.provider)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		event.authFile, err = display.label(event.authFile)
+		if err != nil {
+			return nil, err
+		}
+		event.authIndex, err = display.label(event.authIndex)
+		if err != nil {
+			return nil, err
+		}
+		event.authLabel, err = display.label(event.authLabel)
+		if err != nil {
+			return nil, err
+		}
+		event.account, err = display.label(event.account)
+		if err != nil {
+			return nil, err
+		}
+		if rootBuilder == nil {
+			rootBuilder = &sessionRootBuilder{
+				root: node.root, first: event.timestamp,
+				modelSet: make(map[string]struct{}), categorySet: make(map[string]struct{}),
+			}
+		}
+		if event.timestamp < rootBuilder.first {
+			rootBuilder.first = event.timestamp
+		}
+		if event.timestamp > rootBuilder.last {
+			rootBuilder.last = event.timestamp
+		}
+		if event.model != "" {
+			rootBuilder.modelSet[event.model] = struct{}{}
+		}
+		rootBuilder.categorySet[event.category] = struct{}{}
+		rootBuilder.evidence = append(rootBuilder.evidence, event)
+		node.own.add(event.metrics)
+		attributed += event.metrics.requests
+	}
+	coverage := AnalyticsSessionCoverage{
+		RetainedRequests:       attributed,
+		AttributedRequests:     attributed,
+		IsTruncatedByRetention: in.truncated,
+		IsIncomplete:           in.incomplete,
+		RetentionStartMS:       cloneSessionPointer(retentionStartMS),
+	}
+	if rootBuilder == nil {
+		return &sessionFullRootEntry{
+			row: AnalyticsSessionRow{
+				Ref:              lookup.rowRef,
+				ReconcileKey:     lookup.reconcileKey,
+				Label:            lookup.label,
+				ClientCategories: []string{},
+				Models:           []string{},
+				Anomalies:        []string{},
+			},
+			detail:   sessionRootDetail{},
+			window:   AnalyticsSessionWindow{},
+			coverage: coverage,
+			bytes:    512,
+			events:   0,
+		}, nil
+	}
+	slices.SortFunc(order, func(a, b *sessionNode) int {
+		if n := cmp.Compare(a.depth, b.depth); n != 0 {
+			return n
+		}
+		return compareSessionIdentity(a.identity, b.identity)
+	})
+	for i := len(order) - 1; i >= 0; i-- {
+		node := order[i]
+		if node.root == nil || node.root.identity != lookup.rootIdentity {
+			continue
+		}
+		node.inclusive.add(node.own)
+		if node.inclusive.requests == 0 {
+			continue
+		}
+		if node.parent != nil {
+			node.parent.inclusive.add(node.inclusive)
+		}
+		rootBuilder.nodes = append(rootBuilder.nodes, node)
+		rootBuilder.flags |= node.flags
+	}
+	bucketWindow := AnalyticsSessionWindow{
+		FromMS: rootBuilder.first,
+		ToMS:   max(rootBuilder.last+1, rootBuilder.first+1),
+	}
+	row, detail, deltaBytes, err := buildSessionRootDetail(
+		ctx, lookup.snapshotID, rootBuilder, lookup.label, lookup.reconcileKey, lookup.rowRef, bucketWindow, lookup.loc, 0,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &sessionFullRootEntry{
+		row:      row,
+		detail:   detail,
+		window:   bucketWindow,
+		coverage: coverage,
+		bytes:    deltaBytes,
+		events:   int(attributed),
+	}, nil
 }
 
 func sessionSortedSet(set map[string]struct{}) []string {
